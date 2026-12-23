@@ -1,0 +1,22 @@
+/// The C view of the types that cross to shim/. It lives here so that it runs without compiling the C.
+namespace vamprland.core.abi
+
+/// The contents of shim/abi.h.
+pub fn header() -> str {
+    let action: Option<vamprland.input.Action> = .None
+    let binding: Option<vamprland.input.Binding> = .None
+    let event: Option<vamprland.core.Event> = .None
+    let command: Option<vamprland.core.Command> = .None
+    let out = "// Generated, do not edit. To update: blood run vamprland.core.abi.main > shim/abi.h\n"
+    out.push(abi.c_header("VAMPRLAND_ABI_H", [
+        abi.C.c_decl(action),
+        abi.C.c_decl(binding),
+        abi.C.c_decl(event),
+        abi.C.c_decl(command),
+    ]))
+    out
+}
+
+pub fn main() {
+    provide { std.sys.Host } { std.sys.Stdio.write_out(header()) ?? () }
+}

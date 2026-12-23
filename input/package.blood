@@ -1,0 +1,4 @@
+Package {
+    name: "vamprland.input"
+    deps: [Dep { name: "abi", source: .Blood }]
+}

@@ -1,0 +1,5 @@
+namespace vamprland.core.abi
+
+test "abi.h matches the Blood types" {
+    provide { std.sys.SystemFs } { assert std.sys.Fs.read_text("shim/abi.h")? == header() }
+}

@@ -1,0 +1,76 @@
+namespace vamprland.core
+
+priv fn run(mut s: State, events: Vec<Event>) -> Vec<Command> {
+    let out: Vec<Command> = []
+    for e in events { step(mut s, e, mut out) }
+    out
+}
+
+priv fn with_window() -> State {
+    let s = State.new()
+    let _ = run(mut s, [.OutputAdded { id: 1, w: 1200, h: 808 }, .WindowOpened { id: 2 }, .WindowMapped { id: 2 }])
+    s
+}
+
+test "a window opens at half width and gets the focus" {
+    let s = State.new()
+    let out = run(mut s, [.OutputAdded { id: 1, w: 1200, h: 808 }, .WindowOpened { id: 2 }])
+    assert out.contains(.Configure { id: 2, w: 600, h: 800 })
+    assert run(mut s, [.WindowMapped { id: 2 }]).contains(.Focus { id: 2 })
+}
+
+test "the width cycles through every preset" {
+    let s = with_window()
+    for w in [800i32, 1200, 400, 600] {
+        assert run(mut s, [.Pressed { action: .CycleWidth }]).contains(.Configure { id: 2, w, h: 800 })
+    }
+}
+
+test "closing a window focuses the one below, then nothing" {
+    let s = with_window()
+    let _ = run(mut s, [.WindowMapped { id: 3 }])
+    assert run(mut s, [.Pressed { action: .CloseWindow }]) == [.Close { id: 3 }]
+    assert run(mut s, [.WindowUnmapped { id: 3 }]).contains(.Focus { id: 2 })
+    assert run(mut s, [.WindowUnmapped { id: 2 }]).contains(.Focus { id: 0 })
+    assert run(mut s, [.Pressed { action: .CloseWindow }]).is_empty()
+}
+
+test "a still desktop only renders when asked, and does not schedule frames" {
+    let s = with_window()
+    let _ = run(mut s, [.Frame { output: 1, time_ns: 5 }, .Frame { output: 1, time_ns: 5 + ANIM_NS }])
+    let out = run(mut s, [.Frame { output: 1, time_ns: 6 + ANIM_NS }])
+    assert out == [.Bar { x: 0, y: 800, w: 600, h: 8 }, .Render { output: 1 }]
+}
+
+test "losing the last output stops the compositor" {
+    let s = with_window()
+    let _ = run(mut s, [.OutputRemoved { id: 1 }])
+    assert !s.running
+}
+
+test "an animation retargets from where it is and lands exactly" {
+    let a = Anim.at(0.0)
+    a.retarget(100.0)
+    a.advance(1000)
+    assert a.now == 0.0 && a.moving
+    a.advance(1000 + ANIM_NS / 2)
+    let mid = a.now
+    assert mid > 50.0 && mid < 100.0
+    a.retarget(0.0)
+    assert a.now == mid
+    a.advance(2 * ANIM_NS)
+    assert a.now == mid
+    a.advance(3 * ANIM_NS)
+    assert a == Anim.at(0.0)
+}
+
+test "the position depends on time, not on the number of frames" {
+    let one = Anim.at(0.0)
+    let many = Anim.at(0.0)
+    one.retarget(100.0)
+    many.retarget(100.0)
+    one.advance(0)
+    for i in 0..=10u64 { many.advance(i * 10000000) }
+    one.advance(100000000)
+    assert one == many
+}

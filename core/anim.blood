@@ -1,0 +1,27 @@
+namespace vamprland.core
+
+pub const ANIM_NS: u64 = 250000000
+
+/// One animated number. Its position depends only on frame timestamps, not on how many frames ran.
+@derive(Copy, Eq, Show)
+pub struct Anim { pub from: f64, pub to: f64, pub now: f64, pub start: Option<u64>, pub moving: bool }
+
+pub fn Anim.at(x: f64) -> Anim { Anim { from: x, to: x, now: x, start: .None, moving: false } }
+
+/// Heads for `to` from the current position. The clock starts at the next frame.
+pub fn Anim.retarget(mut a: Anim, to: f64) {
+    if a.to != to { a = Anim { from: a.now, to, now: a.now, start: .None, moving: true } }
+}
+
+pub fn Anim.advance(mut a: Anim, time_ns: u64) {
+    if !a.moving { return }
+    let start = a.start ?? time_ns
+    a.start = .Some(start)
+    if time_ns >= start + ANIM_NS {
+        a = Anim.at(a.to)
+        return
+    }
+    let elapsed = if time_ns > start { time_ns - start } else { 0 }
+    let left = 1.0 - elapsed.to_f64() / ANIM_NS.to_f64()
+    a.now = a.to - (a.to - a.from) * left * left * left
+}

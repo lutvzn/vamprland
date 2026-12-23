@@ -1,0 +1,23 @@
+Package {
+    name: "vamprland.shim"
+    deps: [
+        Dep { name: "vamprland.core", source: .Path { path: "../core" } }
+        Dep { name: "vamprland.input", source: .Path { path: "../input" } }
+    ]
+    ffi: Ffi {
+        symbols: ["vl_*"]
+        linux: Link {
+            c_sources: ["shim.c"]
+            c_flags: [
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-I/usr/include/wlroots-0.20",
+                "-I/usr/include/pixman-1",
+                "-I/usr/include/libdrm",
+            ]
+            libs: ["wlroots-0.20", "wayland-server", "xkbcommon"]
+        }
+    }
+}

@@ -1,0 +1,133 @@
+/// Window management as a pure function from events to commands; it needs no display.
+namespace vamprland.core
+
+/// What C reports. IDs are never reused.
+@repr(C, u32) @derive(abi.C, Copy, Eq, Show)
+pub enum Event {
+    Quit,
+    OutputAdded { id: u64, w: i32, h: i32 },
+    OutputResized { id: u64, w: i32, h: i32 },
+    OutputRemoved { id: u64 },
+    /// A new window is waiting for its first `Configure`.
+    WindowOpened { id: u64 },
+    WindowMapped { id: u64 },
+    WindowUnmapped { id: u64 },
+    Pressed { action: vamprland.input.Action },
+    /// The output is ready for a new frame, and wants a `Render` in return.
+    Frame { output: u64, time_ns: u64 },
+}
+
+/// What C should do. Commands for objects that are gone are ignored.
+@repr(C, u32) @derive(abi.C, Copy, Eq, Show)
+pub enum Command {
+    Configure { id: u64, w: i32, h: i32 },
+    /// Raises the window and gives it the keyboard. ID 0 clears the focus.
+    Focus { id: u64 },
+    Close { id: u64 },
+    Bar { x: i32, y: i32, w: i32, h: i32 },
+    /// Asks for a `Frame` even if nothing on the output changes.
+    Schedule { output: u64 },
+    Render { output: u64 },
+}
+
+pub const BAR_H: i32 = 8
+
+@derive(Copy, Eq, Show)
+pub struct Output { pub id: u64, pub w: i32, pub h: i32 }
+
+pub struct State {
+    /// shortcut: windows only use the first output, until step 3 adds multiple monitors.
+    pub outputs: Vec<Output>,
+    /// Mapped windows, the focused one last.
+    pub windows: Vec<u64>,
+    pub width: u64,
+    /// Width of the bar at the bottom, which follows the focused window's width.
+    pub bar: Anim,
+    pub running: bool,
+}
+
+pub fn State.new() -> State {
+    State { outputs: [], windows: [], width: 1, bar: Anim.at(0.0), running: true }
+}
+
+/// One-third, one-half, two-thirds and full width.
+priv fn width_of(preset: u64, full: i32) -> i32 {
+    match preset {
+        0 => full / 3,
+        1 => full / 2,
+        2 => full * 2 / 3,
+        _ => full,
+    }
+}
+
+priv fn configure(s: State, id: u64, mut out: Vec<Command>) {
+    if s.outputs.is_empty() { return }
+    let o = s.outputs[0]
+    out.push(.Configure { id, w: width_of(s.width, o.w), h: std.num.max(1, o.h - BAR_H) })
+}
+
+/// Sizes every window for the current output and width, and sends the bar after them.
+priv fn arrange(mut s: State, mut out: Vec<Command>) {
+    if s.outputs.is_empty() { return }
+    for id in s.windows { configure(s, id, mut out) }
+    let o = s.outputs[0]
+    s.bar.retarget(if s.windows.is_empty() { 0.0 } else { width_of(s.width, o.w).to_f64() })
+    out.push(.Schedule { output: o.id })
+}
+
+priv fn focus_last(s: State, mut out: Vec<Command>) {
+    let n = s.windows.len()
+    out.push(.Focus { id: if n == 0 { 0 } else { s.windows[n - 1] } })
+}
+
+pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
+    match event {
+        .Quit => { s.running = false }
+        .OutputAdded { id, w, h } => {
+            s.outputs.push(Output { id, w, h })
+            arrange(mut s, mut out)
+        }
+        .OutputResized { id, w, h } => {
+            for o in mut s.outputs { if o.id == id { o.w = w; o.h = h } }
+            arrange(mut s, mut out)
+        }
+        .OutputRemoved { id } => {
+            s.outputs.retain { o => o.id != id }
+            // shortcut: closing the nested window ends the session, until step 3 keeps windows without an output.
+            if s.outputs.is_empty() { s.running = false }
+            arrange(mut s, mut out)
+        }
+        .WindowOpened { id } => configure(s, id, mut out)
+        .WindowMapped { id } => {
+            s.windows.push(id)
+            focus_last(s, mut out)
+            arrange(mut s, mut out)
+        }
+        .WindowUnmapped { id } => {
+            s.windows.retain { w => w != id }
+            focus_last(s, mut out)
+            arrange(mut s, mut out)
+        }
+        .Pressed { action } => match action {
+            .CycleWidth => {
+                s.width = (s.width + 1) % 4
+                arrange(mut s, mut out)
+            }
+            .CloseWindow => {
+                let n = s.windows.len()
+                if n > 0 { out.push(.Close { id: s.windows[n - 1] }) }
+            }
+            .Quit => { s.running = false }
+            // Starting programs is up to main.
+            .Terminal => {}
+        }
+        .Frame { output, time_ns } => {
+            if !s.outputs.is_empty() && s.outputs[0].id == output {
+                s.bar.advance(time_ns)
+                out.push(.Bar { x: 0, y: s.outputs[0].h - BAR_H, w: s.bar.now.to_i32(), h: BAR_H })
+                if s.bar.moving { out.push(.Schedule { output }) }
+            }
+            out.push(.Render { output })
+        }
+    }
+}

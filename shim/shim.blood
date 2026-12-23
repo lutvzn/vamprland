@@ -1,0 +1,13 @@
+/// The boundary with shim.c. wlroots types, pointers and lifetimes stay on the C side.
+namespace vamprland.shim
+
+pub extern service Shim {
+    /// Starts the compositor; false on failure. `close` is safe either way.
+    fn open(bindings: [vamprland.input.Binding]) -> bool = "vl_open"
+    /// Waits for events and copies them into `out`. Returns how many, or a negative number once broken.
+    fn dispatch(mut out: [vamprland.core.Event]) -> i64 = "vl_dispatch"
+    fn submit(commands: [vamprland.core.Command]) -> () = "vl_submit"
+    /// Runs a shell command as a client.
+    fn spawn(command: std.ffi.CStr) -> () = "vl_spawn"
+    fn close() -> () = "vl_close"
+}

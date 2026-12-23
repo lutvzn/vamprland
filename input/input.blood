@@ -1,0 +1,21 @@
+/// Turns input into one shared `Action` list.
+namespace vamprland.input
+
+@repr(u32) @derive(abi.C, Copy, Eq, Show)
+pub enum Action { Terminal, CycleWidth, CloseWindow, Quit }
+
+/// `mods` uses the wl_keyboard bits; `keysym` is the XKB symbol of the key without modifiers.
+@repr(C) @derive(abi.C, Copy, Eq, Show)
+pub struct Binding { pub mods: u32, pub keysym: u32, pub action: Action }
+
+const ALT: u32 = 8
+
+/// Alt, because the compositor we run nested in keeps Super for itself.
+pub fn bindings() -> Vec<Binding> {
+    [
+        Binding { mods: ALT, keysym: 0xff0d, action: .Terminal }, // Return
+        Binding { mods: ALT, keysym: 0x72, action: .CycleWidth }, // r
+        Binding { mods: ALT, keysym: 0x71, action: .CloseWindow }, // q
+        Binding { mods: ALT, keysym: 0xff1b, action: .Quit }, // Escape
+    ]
+}

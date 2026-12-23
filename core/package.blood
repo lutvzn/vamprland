@@ -1,0 +1,8 @@
+Package {
+    name: "vamprland.core"
+    entry: "vamprland.core.abi.main"
+    deps: [
+        Dep { name: "abi", source: .Blood }
+        Dep { name: "vamprland.input", source: .Path { path: "../input" } }
+    ]
+}
