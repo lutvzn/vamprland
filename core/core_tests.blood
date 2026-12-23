@@ -1,51 +1,330 @@
 namespace vamprland.core
 
+const W: i32 = 1200
+const H: i32 = 808
+
 priv fn run(mut s: State, events: Vec<Event>) -> Vec<Command> {
     let out: Vec<Command> = []
     for e in events { step(mut s, e, mut out) }
     out
 }
 
-priv fn with_window() -> State {
+priv fn press(mut s: State, actions: Vec<vamprland.input.Action>) -> Vec<Command> {
+    run(mut s, [Event.Pressed { action: a } for a in actions])
+}
+
+/// Lets every animation finish.
+priv fn rest(mut s: State) {
+    let _ = run(mut s, [.Frame { output: 1, time_ns: 5 }, .Frame { output: 1, time_ns: 5 + ANIM_NS }])
+}
+
+priv fn open(mut s: State, id: u64) -> Vec<Command> {
+    run(mut s, [.WindowOpened { id, parent: 0 }, .WindowMapped { id, parent: 0 }])
+}
+
+/// Windows 11, 12, ... each in a half-width column, with the last one focused.
+priv fn with(n: u64) -> State {
     let s = State.new()
-    let _ = run(mut s, [.OutputAdded { id: 1, w: 1200, h: 808 }, .WindowOpened { id: 2 }, .WindowMapped { id: 2 }])
+    let _ = run(mut s, [.OutputAdded { id: 1, w: W, h: H }])
+    for i in 0..n { let _ = open(mut s, 11 + i) }
+    rest(mut s)
     s
 }
 
-test "a window opens at half width and gets the focus" {
-    let s = State.new()
-    let out = run(mut s, [.OutputAdded { id: 1, w: 1200, h: 808 }, .WindowOpened { id: 2 }])
-    assert out.contains(.Configure { id: 2, w: 600, h: 800 })
-    assert run(mut s, [.WindowMapped { id: 2 }]).contains(.Focus { id: 2 })
+priv fn order(s: State, space: u64) -> Vec<Vec<u64>> { [c.windows.clone() for c in s.spaces[space].columns] }
+
+test "a window opens at half width, right of the focused one, and gets the focus" {
+    let s = with(2)
+    let _ = press(mut s, [.FocusLeft])
+    let out = open(mut s, 13)
+    assert out.contains(.Configure { id: 13, w: 600, h: 800, fullscreen: false })
+    assert out.contains(.Focus { id: 13 })
+    assert order(s, 0) == [[11], [13], [12]]
+}
+
+test "opening a window does not resize the others" {
+    let s = with(2)
+    let _ = press(mut s, [.CycleWidth])
+    for c in open(mut s, 13) { if c is .Configure { id, .. } { assert id == 13 } }
+    assert s.rect(12).w == 800
 }
 
 test "the width cycles through every preset" {
-    let s = with_window()
+    let s = with(1)
     for w in [800i32, 1200, 400, 600] {
-        assert run(mut s, [.Pressed { action: .CycleWidth }]).contains(.Configure { id: 2, w, h: 800 })
+        assert press(mut s, [.CycleWidth]).contains(.Configure { id: 11, w, h: 800, fullscreen: false })
     }
 }
 
-test "closing a window focuses the one below, then nothing" {
-    let s = with_window()
-    let _ = run(mut s, [.WindowMapped { id: 3 }])
-    assert run(mut s, [.Pressed { action: .CloseWindow }]) == [.Close { id: 3 }]
-    assert run(mut s, [.WindowUnmapped { id: 3 }]).contains(.Focus { id: 2 })
-    assert run(mut s, [.WindowUnmapped { id: 2 }]).contains(.Focus { id: 0 })
-    assert run(mut s, [.Pressed { action: .CloseWindow }]).is_empty()
+test "scrolling moves only as far as needed" {
+    let s = with(4)
+    assert s.spaces[0].scroll.now == 1200.0
+    let _ = press(mut s, [.FocusLeft])
+    assert s.spaces[0].scroll.to == 1200.0
+    let _ = press(mut s, [.FocusLeft])
+    assert s.spaces[0].scroll.to == 600.0
+    rest(mut s)
+    assert s.rect(12) == Rect { x: 0, y: 0, w: 600, h: 800 }
+}
+
+test "closing a window prefers its stack, then the right, then the left" {
+    let s = with(4)
+    let _ = press(mut s, [.FocusLeft, .FocusLeft, .StackIn])
+    assert order(s, 0) == [[11], [12, 13], [14]] && s.focus == 12
+    let _ = run(mut s, [.WindowUnmapped { id: 12 }])
+    assert s.focus == 13
+    let _ = run(mut s, [.WindowUnmapped { id: 13 }])
+    assert s.focus == 14
+    let _ = run(mut s, [.WindowUnmapped { id: 14 }])
+    assert s.focus == 11
+    assert run(mut s, [.WindowUnmapped { id: 11 }]).contains(.Focus { id: 0 })
+    assert press(mut s, [.CloseWindow]).is_empty()
+}
+
+test "closing a column on the left keeps the view still" {
+    let s = with(4)
+    let before = s.rect(14)
+    let _ = run(mut s, [.WindowUnmapped { id: 11 }])
+    assert s.rect(14) == before && !s.spaces[0].scroll.moving
+}
+
+test "a stack shares the height, within what clients accept" {
+    assert split(100, [0, 0, 0]) == [33, 33, 34]
+    assert split(100, [60, 0, 0]) == [60, 20, 20]
+    assert split(100, [45, 40, 0]) == [45, 40, 15]
+    let s = with(2)
+    let _ = press(mut s, [.FocusLeft, .StackIn])
+    rest(mut s)
+    assert s.rect(11) == Rect { x: 0, y: 0, w: 600, h: 396 }
+    assert s.rect(12) == Rect { x: 0, y: 404, w: 600, h: 396 }
+    let _ = press(mut s, [.FocusDown, .StackOut])
+    assert order(s, 0) == [[11], [12]] && s.focus == 12 && s.rect(12).h == 800
+}
+
+test "columns move with their windows" {
+    let s = with(3)
+    let _ = press(mut s, [.MoveLeft])
+    assert order(s, 0) == [[11], [13], [12]] && s.focus == 13
+    let _ = press(mut s, [.MoveRight, .MoveRight])
+    assert order(s, 0) == [[11], [12], [13]]
+}
+
+test "workspaces appear and disappear as needed" {
+    let s = with(1)
+    assert s.spaces.len() == 2
+    let _ = press(mut s, [.WorkspaceDown])
+    assert s.focus == 0 && s.spaces.len() == 2
+    let _ = open(mut s, 21)
+    assert s.spaces.len() == 3 && s.focus == 21
+    let _ = press(mut s, [.WorkspaceUp, .MoveToWorkspaceDown])
+    assert s.focus == 11 && s.spaces.len() == 2 && order(s, 0) == [[21], [11]]
+    rest(mut s)
+    assert s.view.now == 0.0
+}
+
+test "workspaces remember their focus and scroll position" {
+    let s = with(4)
+    let _ = press(mut s, [.FocusLeft, .FocusLeft, .FocusLeft, .FocusRight, .WorkspaceDown])
+    rest(mut s)
+    assert s.rect(12).y == 0 - H
+    let _ = press(mut s, [.WorkspaceUp])
+    rest(mut s)
+    assert s.focus == 12 && s.rect(12) == Rect { x: 600, y: 0, w: 600, h: 800 }
+}
+
+test "a dialog floats over its parent and follows it" {
+    let s = with(3)
+    let _ = press(mut s, [.FocusLeft])
+    let out = run(mut s, [.WindowOpened { id: 30, parent: 12 }, .WindowMapped { id: 30, parent: 12 }])
+    assert out.contains(.Configure { id: 30, w: 0, h: 0, fullscreen: false }) && s.focus == 30
+    let _ = run(mut s, [.WindowSized { id: 30, w: 200, h: 100, min_w: 0, min_h: 0 }])
+    rest(mut s)
+    let p = s.rect(12)
+    assert s.rect(30) == Rect { x: p.x + 200, y: 350, w: 200, h: 100 }
+    let _ = press(mut s, [.MoveRight])
+    rest(mut s)
+    assert s.rect(12).x != p.x && s.rect(30).x == s.rect(12).x + 200
+    let _ = run(mut s, [.WindowUnmapped { id: 30 }])
+    assert s.focus == 12
+}
+
+test "a dialog whose parent closes becomes a column" {
+    let s = with(2)
+    let _ = run(mut s, [.WindowMapped { id: 30, parent: 12 }, .WindowMapped { id: 31, parent: 30 }])
+    let _ = run(mut s, [.WindowUnmapped { id: 30 }])
+    assert s.root(31) == 12
+    let _ = run(mut s, [.WindowUnmapped { id: 12 }])
+    assert order(s, 0) == [[11], [31]] && s.focus == 31
+}
+
+test "a window can become a dialog while it is open, but not of itself" {
+    let s = with(3)
+    let _ = run(mut s, [.WindowParent { id: 13, parent: 11 }, .WindowParent { id: 11, parent: 13 }])
+    assert order(s, 0) == [[11], [12]] && s.root(13) == 11
+    let _ = run(mut s, [.WindowParent { id: 13, parent: 0 }])
+    assert s.root(13) == 13
+}
+
+test "fullscreen covers the monitor and gives the strip back unchanged" {
+    let s = with(4)
+    let _ = press(mut s, [.FocusLeft])
+    let before = [s.rect(w.id) for w in s.windows]
+    assert press(mut s, [.Fullscreen]).contains(.Configure { id: 13, w: W, h: H, fullscreen: true })
+    assert s.rect(13) == Rect { x: 0, y: 0, w: W, h: H }
+    // Others open behind it, except for its own dialogs.
+    let _ = open(mut s, 40)
+    assert s.focus == 13
+    let _ = run(mut s, [.WindowMapped { id: 41, parent: 13 }])
+    assert s.focus == 41
+    let _ = run(mut s, [.WindowUnmapped { id: 41 }, .WindowUnmapped { id: 40 }])
+    let out = press(mut s, [.Fullscreen])
+    assert out.contains(.Configure { id: 13, w: 600, h: 800, fullscreen: false })
+    assert [s.rect(w.id) for w in s.windows] == before && !s.spaces[0].scroll.moving
+}
+
+test "a client can ask for fullscreen, and closing it uncovers the strip" {
+    let s = with(2)
+    let _ = run(mut s, [.WindowFullscreen { id: 11, on: true }])
+    assert s.focus == 11 && s.spaces[0].fullscreen == 11
+    let _ = run(mut s, [.WindowUnmapped { id: 11 }])
+    assert s.focus == 12 && s.spaces[0].fullscreen == 0
+}
+
+test "a click focuses a window, also the parent of an open dialog" {
+    let s = with(3)
+    let _ = run(mut s, [.WindowMapped { id: 30, parent: 12 }, .WindowClicked { id: 12 }])
+    assert s.focus == 12
+    let _ = run(mut s, [.WindowClicked { id: 30 }])
+    assert s.focus == 30
+    let _ = run(mut s, [.WindowClicked { id: 12 }, .WindowMapped { id: 31, parent: 12 }])
+    assert s.focus == 31
+    let _ = run(mut s, [.WindowClicked { id: 13 }, .WindowClicked { id: 99 }])
+    assert s.focus == 13
+}
+
+test "the overview takes the keyboard, shows the workspace and gives everything back" {
+    let s = with(3)
+    let _ = run(mut s, [.WindowSized { id: 12, w: 600, h: 800, min_w: 0, min_h: 0 }])
+    let _ = run(mut s, [.WindowSized { id: 13, w: 600, h: 800, min_w: 0, min_h: 0 }])
+    let out = press(mut s, [.Overview])
+    assert out.contains(.Overview { on: true }) && out.contains(.Focus { id: 0 }) && s.focus == 13
+    let shown = s.previews()
+    assert shown.len() == 2 && shown[0].0 == 12 && shown[0].1.x + shown[0].1.w <= shown[1].1.x
+    for p in shown { assert p.1.w > 0 && p.1.x + p.1.w <= W && p.1.y + p.1.h <= H }
+    for c in press(mut s, [.FocusLeft]) { if c is .Focus { .. } { assert false } }
+    let back = press(mut s, [.OpenSelection])
+    assert back.contains(.Overview { on: false }) && back.contains(.Focus { id: 12 })
+}
+
+test "a controller is only taken over while the overview is open" {
+    let s = with(2)
+    s.pads.opener = [0x13c]
+    let guide: Event = .PadButton { id: 5, code: 0x13c, down: true }
+    let release: Event = .PadButton { id: 5, code: 0x13c, down: false }
+    assert run(mut s, [guide]).contains(.PadGrab { id: 5, on: true }) && s.overview
+    let _ = run(mut s, [release])
+    // Closed by the keyboard, so the controller has to go back as well.
+    assert press(mut s, [.Overview]).contains(.PadGrab { id: 5, on: false }) && s.pads.owner == 0
+    let _ = run(mut s, [guide])
+    assert run(mut s, [.PadRemoved { id: 5 }]).contains(.PadGrab { id: 5, on: false }) && s.overview
 }
 
 test "a still desktop only renders when asked, and does not schedule frames" {
-    let s = with_window()
-    let _ = run(mut s, [.Frame { output: 1, time_ns: 5 }, .Frame { output: 1, time_ns: 5 + ANIM_NS }])
+    let s = with(1)
     let out = run(mut s, [.Frame { output: 1, time_ns: 6 + ANIM_NS }])
-    assert out == [.Bar { x: 0, y: 800, w: 600, h: 8 }, .Render { output: 1 }]
+    assert out == [.Place { id: 11, x: 0, y: 0 }, .Bar { x: 0, y: 800, w: 600, h: 8 }, .Render { output: 1 }]
 }
 
-test "losing the last output stops the compositor" {
-    let s = with_window()
-    let _ = run(mut s, [.OutputRemoved { id: 1 }])
-    assert !s.running
+test "windows survive while there is no output" {
+    let s = with(3)
+    let _ = press(mut s, [.FocusLeft, .Overview])
+    let _ = run(mut s, [.OutputRemoved { id: 1 }, .Frame { output: 1, time_ns: 9 }])
+    assert s.running
+    // Clients and keys do not wait for it to return.
+    let _ = run(mut s, [
+        .WindowOpened { id: 40, parent: 0 }, .WindowMapped { id: 40, parent: 0 }, .WindowMapped { id: 41, parent: 40 },
+        .WindowUnmapped { id: 11 }, .WindowClicked { id: 13 }, .WindowFullscreen { id: 40, on: true },
+    ])
+    let _ = press(mut s, [
+        .Overview, .OpenSelection, .Fullscreen, .CycleWidth, .MoveLeft, .MoveRight, .StackIn, .StackOut,
+        .MoveToWorkspaceDown, .WorkspaceUp, .CloseWindow,
+    ])
+    let out = run(mut s, [.OutputAdded { id: 2, w: 1920, h: 1080 }])
+    check(s)
+    assert s.windows.len() == 4 && out.contains(.Schedule { output: 2 })
+}
+
+/// What has to hold after every event, whatever came before.
+priv fn check(s: State) needs { std.test.Asserts } {
+    let n = s.spaces.len()
+    assert s.active < n && s.spaces[n - 1].columns.is_empty() && s.view.to == s.active.to_f64()
+    let tiled: Vec<u64> = []
+    for i in 0..n {
+        let ws = s.spaces[i].clone()
+        assert i == n - 1 || i == s.active || !ws.columns.is_empty()
+        assert ws.fullscreen == 0 || s.window(ws.fullscreen).is_some()
+        for c in ws.columns {
+            assert c.row < c.windows.len()
+            for id in c.windows { tiled.push(id) }
+        }
+        if ws.columns.is_empty() { continue }
+        assert ws.col < ws.columns.len()
+        let x = s.column_x(i, ws.col).to_f64()
+        let w = s.column_width(ws.columns[ws.col]).to_f64()
+        let full = s.outputs[0].w.to_f64()
+        assert ws.scroll.to <= x && (x + w <= ws.scroll.to + full || w > full)
+    }
+    // Every tiled window is in exactly one column, and every dialog leads to one.
+    for w in s.windows {
+        let copies: u64 = 0
+        for id in tiled { if id == w.id { copies += 1 } }
+        assert copies == if w.parent == 0 { 1 } else { 0 }
+        assert tiled.contains(s.root(w.id))
+        if w.sent is .Some(size) { assert size.w >= 0 && size.h >= 0 }
+        let r = s.rect(w.id)
+        assert w.parent != 0 || (r.w > 0 && r.h > 0)
+    }
+    for id in tiled { assert s.window(id).is_some() }
+    assert s.focus == s.focused(s.active)
+    assert s.grabbed == 0 || s.overview
+    assert (s.focus == 0) == s.spaces[s.active].columns.is_empty()
+}
+
+test "random sessions keep the layout valid" (seed: u64, mut random: std.Tape) {
+    let actions: Vec<vamprland.input.Action> = [
+        .FocusLeft, .FocusRight, .FocusUp, .FocusDown, .MoveLeft, .MoveRight, .StackIn, .StackOut, .CycleWidth,
+        .Fullscreen, .Overview, .OpenSelection, .WorkspaceUp, .WorkspaceDown, .MoveToWorkspaceUp, .MoveToWorkspaceDown,
+    ]
+    let s = with(0)
+    s.pads.opener = [0x13c]
+    let next: u64 = 100
+    let time: u64 = 0
+    for _ in 0..80u64 {
+        let any: u64 = if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id }
+        let other: u64 = if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id }
+        let event: Event = match random.pick(14) {
+            0 | 1 | 2 => .WindowMapped { id: next, parent: 0 },
+            3 => .WindowMapped { id: next, parent: any },
+            4 => .WindowUnmapped { id: any },
+            5 => .WindowParent { id: any, parent: if random.bool() { other } else { 0 } },
+            6 => .WindowFullscreen { id: any, on: random.bool() },
+            7 => .WindowSized { id: any, w: 300, h: 200, min_w: random.pick(1500).to_i32(), min_h: random.pick(500).to_i32() },
+            8 => .OutputResized { id: 1, w: 300 + random.pick(2000).to_i32(), h: 200 + random.pick(1000).to_i32() },
+            10 => .WindowClicked { id: any },
+            11 => .PadButton { id: 1 + random.pick(2), code: [0x13cu32, 0x222, 0x130][random.pick(3)], down: random.bool() },
+            9 => .Frame { output: 1, time_ns: time },
+            _ => .Pressed { action: actions[random.pick(actions.len())] },
+        }
+        next += 1
+        time += random.pick(200000000)
+        let widths = [s.rect(w.id).w for w in s.windows]
+        let count = s.windows.len()
+        let _ = run(mut s, [event])
+        check(s)
+        if event is .WindowMapped { .. } {
+            for i in 0..count { assert s.rect(s.windows[i].id).w == widths[i] }
+        }
+    }
 }
 
 test "an animation retargets from where it is and lands exactly" {

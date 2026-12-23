@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["vl_*"]
         linux: Link {
-            c_sources: ["shim.c"]
+            c_sources: ["shim.c", "gamepad.c"]
             c_flags: [
                 "-std=c11",
                 "-Wall",
@@ -17,7 +17,7 @@ Package {
                 "-I/usr/include/pixman-1",
                 "-I/usr/include/libdrm",
             ]
-            libs: ["wlroots-0.20", "wayland-server", "xkbcommon"]
+            libs: ["wlroots-0.20", "wayland-server", "xkbcommon", "udev", "m"]
         }
     }
 }

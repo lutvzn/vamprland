@@ -2,20 +2,60 @@
 namespace vamprland.input
 
 @repr(u32) @derive(abi.C, Copy, Eq, Show)
-pub enum Action { Terminal, CycleWidth, CloseWindow, Quit }
+pub enum Action {
+    Terminal,
+    CloseWindow,
+    Quit,
+    FocusLeft,
+    FocusRight,
+    /// Within a stack.
+    FocusUp,
+    FocusDown,
+    MoveLeft,
+    MoveRight,
+    /// Adds the next window from the column on the right to this stack.
+    StackIn,
+    /// Moves the focused window out of its stack, into a column of its own.
+    StackOut,
+    CycleWidth,
+    Fullscreen,
+    Overview,
+    /// Leaves the overview for the selected window.
+    OpenSelection,
+    WorkspaceUp,
+    WorkspaceDown,
+    /// Takes the whole column along.
+    MoveToWorkspaceUp,
+    MoveToWorkspaceDown,
+}
 
 /// `mods` uses the wl_keyboard bits; `keysym` is the XKB symbol of the key without modifiers.
 @repr(C) @derive(abi.C, Copy, Eq, Show)
 pub struct Binding { pub mods: u32, pub keysym: u32, pub action: Action }
 
-const ALT: u32 = 8
-
 /// Alt, because the compositor we run nested in keeps Super for itself.
+const ALT: u32 = 8
+const ALT_SHIFT: u32 = 9
+
 pub fn bindings() -> Vec<Binding> {
     [
         Binding { mods: ALT, keysym: 0xff0d, action: .Terminal }, // Return
-        Binding { mods: ALT, keysym: 0x72, action: .CycleWidth }, // r
         Binding { mods: ALT, keysym: 0x71, action: .CloseWindow }, // q
         Binding { mods: ALT, keysym: 0xff1b, action: .Quit }, // Escape
+        Binding { mods: ALT, keysym: 0xff51, action: .FocusLeft }, // Left
+        Binding { mods: ALT, keysym: 0xff53, action: .FocusRight }, // Right
+        Binding { mods: ALT, keysym: 0x6b, action: .FocusUp }, // k
+        Binding { mods: ALT, keysym: 0x6a, action: .FocusDown }, // j
+        Binding { mods: ALT_SHIFT, keysym: 0xff51, action: .MoveLeft },
+        Binding { mods: ALT_SHIFT, keysym: 0xff53, action: .MoveRight },
+        Binding { mods: ALT, keysym: 0x2c, action: .StackIn }, // comma
+        Binding { mods: ALT, keysym: 0x2e, action: .StackOut }, // period
+        Binding { mods: ALT, keysym: 0x72, action: .CycleWidth }, // r
+        Binding { mods: ALT, keysym: 0x66, action: .Fullscreen }, // f
+        Binding { mods: ALT, keysym: 0x6f, action: .Overview }, // o
+        Binding { mods: ALT, keysym: 0xff52, action: .WorkspaceUp }, // Up
+        Binding { mods: ALT, keysym: 0xff54, action: .WorkspaceDown }, // Down
+        Binding { mods: ALT_SHIFT, keysym: 0xff52, action: .MoveToWorkspaceUp },
+        Binding { mods: ALT_SHIFT, keysym: 0xff54, action: .MoveToWorkspaceDown },
     ]
 }

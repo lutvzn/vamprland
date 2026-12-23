@@ -4,7 +4,9 @@ A scrolling Wayland compositor written in [Blood](https://github.com/anomalyco/b
 keyboard, mouse, touch and gamepad. It behaves like niri and has a GNOME-like overview with a dash
 and app search.
 
-Status: step 0 is done. See [README.md](README.md) to build, run and test it. Next is step 1.
+Status: steps 0, 1, 1.5 and 2 are done. [PROTOTYPES.md](PROTOTYPES.md) has the results of step 1.5;
+Steam Input, real controllers and external monitors were skipped and are still untested. See
+[README.md](README.md) to build, run and test it.
 
 ## Decisions
 
@@ -34,6 +36,10 @@ Proposed defaults to test in steps 2–3:
 - When the focused window closes, prefer another window in its stack, then the column to the
   right, then the left. An empty workspace has no focused window.
 - Fullscreen temporarily covers its monitor. Restore the strip and scroll position on exit.
+  Windows that open meanwhile go behind it without taking focus, except for its own dialogs.
+  Moving focus or rearranging columns ends fullscreen; switching workspaces does not.
+- A dialog takes the focus from its parent until it closes. If the parent closes first, the dialog
+  becomes a column. Clicking the parent focuses it.
 - On monitor removal, move its workspaces intact to a remaining monitor. If none remain,
   retain them until an output returns.
 
@@ -78,6 +84,10 @@ while it is open.
 | Change column | Super+Left/Right | 3-finger swipe sideways | 3-finger swipe sideways | LB/RB |
 | Change workspace | Super+Up/Down | 3-finger swipe up/down | 3-finger swipe up/down | LT/RT |
 | Move column | Super+Shift+Left/Right | Drag card in overview | Long-press and drag in overview | Hold X + D-pad |
+| Move column to workspace | Super+Shift+Up/Down | Drag card in overview | Drag card in overview | |
+| Focus within stack | Super+K/J | Click | Tap | |
+| Add to stack, take out | Super+Comma/Period | | | |
+| Fullscreen | Super+F | | | |
 | Column width | Super+R | Drag edge | Drag edge | Y |
 | Open selection | Enter | Click | Tap | A |
 | Close window | Super+Q | Click close button | Swipe card up in overview | Hold B |
@@ -107,9 +117,9 @@ real session separately. Keep niri as the daily session until step 8 passes.
 | Step | What we build | Done when |
 |---|---|---|
 | 0. Proof (done) | Pinned Blood, C shim, nested compositor | Type in `foot`, resize it from Blood, animate a rectangle, close the client and shut down cleanly |
-| 1. Basics | `xdg-shell`, popups, keyboard, mouse, clipboard, first headless tests | Switch focus between `foot` and Firefox, use menus and copy text both ways |
-| 1.5. Prototypes | Previews, controller capture, real hardware | Record the results and choose supported approaches using the checks below |
-| 2. Scrolling | Columns, stacks, workspaces, focus, dialogs, fullscreen | Opening a window preserves other column widths; focus stays visible and layout tests pass |
+| 1. Basics (done) | `xdg-shell`, popups, keyboard, mouse, clipboard, first headless tests | Switch focus between `foot` and Firefox, use menus and copy text both ways |
+| 1.5. Prototypes (done, except as noted above) | Previews, controller capture, real hardware | Record the results and choose supported approaches using the checks below |
+| 2. Scrolling (done) | Columns, stacks, workspaces, focus, dialogs, fullscreen | Opening a window preserves other column widths; focus stays visible and layout tests pass |
 | 3. Outputs | Multiple monitors, scaling, animations, TOML configuration | Hotplug a mixed-scale monitor mid-animation without losing windows or focus; rebind a shortcut |
 | 4. Overview | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
 | 5. Input | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |

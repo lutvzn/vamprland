@@ -25,3 +25,10 @@ pub fn Anim.advance(mut a: Anim, time_ns: u64) {
     let left = 1.0 - elapsed.to_f64() / ANIM_NS.to_f64()
     a.now = a.to - (a.to - a.from) * left * left * left
 }
+
+/// Moves the whole animation, for when the origin it is measured from moves.
+pub fn Anim.shift(mut a: Anim, by: f64) {
+    a.from += by
+    a.to += by
+    a.now += by
+}

@@ -1,0 +1,56 @@
+namespace vamprland.input
+
+priv fn guide() -> Pads {
+    let p = Pads.new()
+    p.opener = [GUIDE]
+    p
+}
+
+/// Presses and releases a button.
+priv fn tap(mut p: Pads, pad: u64, code: u32, overview: bool) -> Option<Action> {
+    let action = p.button(pad, code, true, overview)
+    assert p.button(pad, code, false, overview).is_none()
+    action
+}
+
+test "only the opener works while the overview is closed" {
+    let p = guide()
+    assert tap(mut p, 1, SOUTH, false).is_none() && tap(mut p, 1, LEFT, false).is_none() && p.owner == 0
+    assert tap(mut p, 1, GUIDE, false) == .Some(.Overview) && p.owner == 1
+    assert tap(mut p, 1, LEFT, true) == .Some(.FocusLeft)
+    assert tap(mut p, 1, GUIDE, true) == .Some(.Overview) && p.owner == 0
+}
+
+test "the controller that opens the overview keeps it" {
+    let p = guide()
+    let _ = tap(mut p, 1, GUIDE, false)
+    assert tap(mut p, 2, LEFT, true).is_none() && tap(mut p, 2, GUIDE, true).is_none()
+    p.unplug(1)
+    assert tap(mut p, 2, LEFT, true) == .Some(.FocusLeft) && p.owner == 2
+}
+
+test "the first controller to navigate takes an overview that something else opened" {
+    let p = guide()
+    assert tap(mut p, 2, TR, true) == .Some(.FocusRight) && tap(mut p, 1, TR, true).is_none()
+}
+
+test "a chord needs both buttons, on one controller, and works again only after a release" {
+    let p = Pads.new()
+    p.opener = opener("select+start") ?? []
+    assert p.button(1, SELECT, true, false).is_none() && p.button(2, START, true, false).is_none()
+    assert p.button(1, START, true, false) == .Some(.Overview)
+    assert p.button(1, START, false, true).is_none() && p.button(1, SELECT, false, true).is_none()
+    assert p.button(1, START, true, true).is_none()
+}
+
+test "unplugging forgets what was held" {
+    let p = Pads.new()
+    p.opener = [SELECT, START]
+    let _ = p.button(1, SELECT, true, false)
+    p.unplug(1)
+    assert p.held.is_empty() && p.button(1, START, true, false).is_none()
+}
+
+test "settings" {
+    assert opener("guide") == .Some([GUIDE]) && opener("").is_none()
+}

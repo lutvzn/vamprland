@@ -1,6 +1,7 @@
 // wlroots side of the compositor. Callbacks only queue events; Blood decides, and answers with commands.
 #define _GNU_SOURCE
 #define WLR_USE_UNSTABLE
+#include <math.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,21 +11,28 @@
 #include <linux/input-event-codes.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_pointer.h>
+#include <wlr/types/wlr_primary_selection.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
+#include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
-#include "abi.h"
+#include "shim.h"
 
 struct output {
 	struct wl_list link;
@@ -38,8 +46,26 @@ struct window {
 	struct wl_list link;
 	uint64_t id;
 	struct wlr_xdg_toplevel *xdg;
-	struct wlr_scene_tree *tree;
-	struct wl_listener commit, map, unmap, destroy, request_maximize, request_fullscreen;
+	// Popups are in a layer of their own, so that a neighbouring window does not cover them.
+	struct wlr_scene_tree *tree, *popups, *preview;
+	struct wlr_box preview_box; // Empty while there is no preview.
+	int32_t w, h, min_w, min_h; // As last reported.
+	struct wl_listener commit, map, unmap, destroy, set_parent, request_maximize, request_fullscreen;
+};
+
+struct popup {
+	struct wlr_xdg_popup *xdg;
+	struct window *window;
+	struct wl_listener commit, reposition, destroy;
+};
+
+// Watches a surface for changes that only a preview shows.
+struct surface {
+	struct wl_listener commit, destroy;
+};
+
+struct pointer {
+	struct wl_listener destroy;
 };
 
 struct keyboard {
@@ -53,16 +79,25 @@ static struct {
 	struct wl_event_loop *loop;
 	struct wl_event_source *sigint, *sigterm;
 	struct wlr_backend *backend;
+	struct wlr_session *session; // NULL when nested.
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
 	struct wlr_scene *scene;
+	struct wlr_scene_tree *window_layer, *preview_layer, *popup_layer; // Bottom to top.
 	struct wlr_scene_rect *bar;
+	bool overview;
 	struct wlr_output_layout *layout;
 	struct wlr_scene_output_layout *scene_layout;
 	struct wlr_seat *seat;
 	struct xkb_context *xkb;
 	struct wl_list outputs, windows;
-	struct wl_listener new_output, new_input, new_toplevel;
+	struct wlr_cursor *cursor;
+	struct wlr_xcursor_manager *xcursors;
+	size_t pointers;
+	double drag_x, drag_y; // Layout position of the surface that a button is held on.
+	struct wl_listener new_output, new_input, new_toplevel, new_popup, new_surface;
+	struct wl_listener motion, motion_absolute, button, axis, cursor_frame;
+	struct wl_listener set_cursor, set_shape, set_selection, set_primary, grab_end, session_active;
 	uint64_t last_id, focused;
 	Binding *bindings;
 	size_t binding_count;
@@ -70,7 +105,7 @@ static struct {
 	size_t queued, queue_cap;
 } s;
 
-static void push(Event event) {
+void push(Event event) {
 	if (s.queued == s.queue_cap) {
 		size_t cap = s.queue_cap ? s.queue_cap * 2 : 64;
 		Event *grown = realloc(s.queue, cap * sizeof *grown);
@@ -81,7 +116,7 @@ static void push(Event event) {
 	s.queue[s.queued++] = event;
 }
 
-static void *must_alloc(size_t size) {
+void *must_alloc(size_t size) {
 	void *p = calloc(1, size);
 	if (!p) abort();
 	return p;
@@ -132,6 +167,8 @@ static void output_destroy(struct wl_listener *l, void *data) {
 	wl_list_remove(&o->request_state.link);
 	wl_list_remove(&o->destroy.link);
 	free(o);
+	// Someone closed the window that we are nested in.
+	if (!s.session && wl_list_empty(&s.outputs)) push((Event){ .tag = Event_Quit });
 }
 
 static void new_output(struct wl_listener *l, void *data) {
@@ -170,15 +207,36 @@ static void new_output(struct wl_listener *l, void *data) {
 
 // --- Windows
 
+static uint64_t parent_id(struct window *w) {
+	struct window *parent = w->xdg->parent ? w->xdg->parent->base->data : NULL;
+	return parent ? parent->id : 0;
+}
+
+static void report_size(struct window *w) {
+	const struct wlr_box *box = &w->xdg->base->geometry;
+	int32_t min_w = w->xdg->current.min_width, min_h = w->xdg->current.min_height;
+	if (box->width == w->w && box->height == w->h && min_w == w->min_w && min_h == w->min_h) return;
+	w->w = box->width;
+	w->h = box->height;
+	w->min_w = min_w;
+	w->min_h = min_h;
+	push((Event){ .tag = Event_WindowSized, .payload.WindowSized = { w->id, w->w, w->h, min_w, min_h } });
+}
+
 static void window_commit(struct wl_listener *l, void *data) {
 	struct window *w = wl_container_of(l, w, commit);
 	if (w->xdg->base->initial_commit)
-		push((Event){ .tag = Event_WindowOpened, .payload.WindowOpened = { w->id } });
+		push((Event){ .tag = Event_WindowOpened, .payload.WindowOpened = { w->id, parent_id(w) } });
+	if (w->xdg->base->surface->mapped) report_size(w);
 }
 
 static void window_map(struct wl_listener *l, void *data) {
 	struct window *w = wl_container_of(l, w, map);
-	push((Event){ .tag = Event_WindowMapped, .payload.WindowMapped = { w->id } });
+	push((Event){ .tag = Event_WindowMapped, .payload.WindowMapped = { w->id, parent_id(w) } });
+	w->w = w->h = 0; // Blood starts from nothing, so report the size even if it is the same as before an unmap.
+	report_size(w);
+	if (w->xdg->requested.fullscreen)
+		push((Event){ .tag = Event_WindowFullscreen, .payload.WindowFullscreen = { w->id, true } });
 }
 
 static void window_unmap(struct wl_listener *l, void *data) {
@@ -188,34 +246,47 @@ static void window_unmap(struct wl_listener *l, void *data) {
 
 static void window_destroy(struct wl_listener *l, void *data) {
 	struct window *w = wl_container_of(l, w, destroy);
+	wlr_scene_node_destroy(&w->popups->node);
+	wlr_scene_node_destroy(&w->preview->node);
 	wl_list_remove(&w->link);
 	wl_list_remove(&w->commit.link);
 	wl_list_remove(&w->map.link);
 	wl_list_remove(&w->unmap.link);
 	wl_list_remove(&w->destroy.link);
+	wl_list_remove(&w->set_parent.link);
 	wl_list_remove(&w->request_maximize.link);
 	wl_list_remove(&w->request_fullscreen.link);
 	free(w);
 }
 
+static void window_set_parent(struct wl_listener *l, void *data) {
+	struct window *w = wl_container_of(l, w, set_parent);
+	if (w->xdg->base->surface->mapped)
+		push((Event){ .tag = Event_WindowParent, .payload.WindowParent = { w->id, parent_id(w) } });
+}
+
 // xdg-shell wants an answer to these requests even when nothing changes.
-static void refuse(struct window *w) {
+static void acknowledge(struct window *w) {
 	if (w->xdg->base->initialized) wlr_xdg_surface_schedule_configure(w->xdg->base);
 }
 
 static void window_request_maximize(struct wl_listener *l, void *data) {
 	struct window *w = wl_container_of(l, w, request_maximize);
-	refuse(w);
+	acknowledge(w);
 }
 
 static void window_request_fullscreen(struct wl_listener *l, void *data) {
 	struct window *w = wl_container_of(l, w, request_fullscreen);
-	refuse(w);
+	// Before the window is mapped, window_map takes care of this.
+	if (w->xdg->base->surface->mapped)
+		push((Event){ .tag = Event_WindowFullscreen,
+			.payload.WindowFullscreen = { w->id, w->xdg->requested.fullscreen } });
+	acknowledge(w);
 }
 
 static void new_toplevel(struct wl_listener *l, void *data) {
 	struct wlr_xdg_toplevel *xdg = data;
-	struct wlr_scene_tree *tree = wlr_scene_xdg_surface_create(&s.scene->tree, xdg->base);
+	struct wlr_scene_tree *tree = wlr_scene_xdg_surface_create(s.window_layer, xdg->base);
 	if (!tree) {
 		wl_resource_post_no_memory(xdg->resource);
 		return;
@@ -224,13 +295,292 @@ static void new_toplevel(struct wl_listener *l, void *data) {
 	w->id = ++s.last_id;
 	w->xdg = xdg;
 	w->tree = tree;
+	w->popups = wlr_scene_tree_create(s.popup_layer);
+	w->preview = wlr_scene_tree_create(s.preview_layer);
+	if (!w->popups || !w->preview) abort();
+	// How window_at finds its way back.
+	xdg->base->data = tree->node.data = w->popups->node.data = w->preview->node.data = w;
 	wl_list_insert(&s.windows, &w->link);
 	listen_to(&xdg->base->surface->events.commit, &w->commit, window_commit);
 	listen_to(&xdg->base->surface->events.map, &w->map, window_map);
 	listen_to(&xdg->base->surface->events.unmap, &w->unmap, window_unmap);
 	listen_to(&xdg->events.destroy, &w->destroy, window_destroy);
+	listen_to(&xdg->events.set_parent, &w->set_parent, window_set_parent);
 	listen_to(&xdg->events.request_maximize, &w->request_maximize, window_request_maximize);
 	listen_to(&xdg->events.request_fullscreen, &w->request_fullscreen, window_request_fullscreen);
+}
+
+// --- Popups
+
+static void popup_unconstrain(struct popup *p) {
+	struct wlr_scene_node *node = &p->window->tree->node;
+	// shortcut: takes the monitor under the pointer, until step 3 gives windows a monitor.
+	struct wlr_output *output = wlr_output_layout_output_at(s.layout, s.cursor->x, s.cursor->y);
+	if (!output) return;
+	struct wlr_box box;
+	wlr_output_layout_get_box(s.layout, output, &box);
+	box.x -= node->x;
+	box.y -= node->y;
+	wlr_xdg_popup_unconstrain_from_box(p->xdg, &box);
+}
+
+static void popup_commit(struct wl_listener *l, void *data) {
+	struct popup *p = wl_container_of(l, p, commit);
+	if (p->xdg->base->initial_commit) popup_unconstrain(p);
+}
+
+static void popup_reposition(struct wl_listener *l, void *data) {
+	struct popup *p = wl_container_of(l, p, reposition);
+	popup_unconstrain(p);
+}
+
+static void popup_destroy(struct wl_listener *l, void *data) {
+	struct popup *p = wl_container_of(l, p, destroy);
+	wl_list_remove(&p->commit.link);
+	wl_list_remove(&p->reposition.link);
+	wl_list_remove(&p->destroy.link);
+	free(p);
+}
+
+static void new_popup(struct wl_listener *l, void *data) {
+	struct wlr_xdg_popup *xdg = data;
+	struct wlr_xdg_surface *parent = xdg->parent ? wlr_xdg_surface_try_from_wlr_surface(xdg->parent) : NULL;
+	if (!parent || !parent->data) return; // Its parent is gone, so it will never show.
+	// The data of a toplevel is its window, and that of a popup its scene tree.
+	bool nested = parent->role == WLR_XDG_SURFACE_ROLE_POPUP;
+	struct wlr_scene_tree *tree = nested ? parent->data : ((struct window *)parent->data)->popups;
+	struct wlr_scene_node *node = &tree->node;
+	while (!node->data) node = &node->parent->node;
+	xdg->base->data = wlr_scene_xdg_surface_create(tree, xdg->base);
+	if (!xdg->base->data) {
+		wl_resource_post_no_memory(xdg->resource);
+		return;
+	}
+	struct popup *p = must_alloc(sizeof *p);
+	p->xdg = xdg;
+	p->window = node->data;
+	listen_to(&xdg->base->surface->events.commit, &p->commit, popup_commit);
+	listen_to(&xdg->events.reposition, &p->reposition, popup_reposition);
+	listen_to(&xdg->events.destroy, &p->destroy, popup_destroy);
+}
+
+// --- Previews: scaled copies of a window's surfaces that share its buffers, so they stay live.
+
+struct preview_walk {
+	struct window *window;
+	struct wl_list *next; // The node to reuse, if there is one left.
+	double scale;
+};
+
+// A copy remembers which commit it shows, to leave a surface that did not change alone.
+struct preview_node {
+	struct wlr_scene_buffer *buffer;
+	struct wlr_surface *surface;
+	uint32_t seq;
+	struct wl_listener destroy;
+};
+
+static void preview_node_destroy(struct wl_listener *l, void *data) {
+	struct preview_node *n = wl_container_of(l, n, destroy);
+	wl_list_remove(&n->destroy.link);
+	free(n);
+}
+
+static void preview_surface(struct wlr_surface *surface, int sx, int sy, void *data) {
+	struct preview_walk *walk = data;
+	struct wlr_scene_tree *tree = walk->window->preview;
+	if (!surface->buffer) return;
+	struct preview_node *n;
+	if (walk->next == &tree->children) {
+		n = must_alloc(sizeof *n);
+		if (!(n->buffer = wlr_scene_buffer_create(tree, NULL))) abort();
+		n->buffer->node.data = n;
+		wlr_scene_buffer_set_filter_mode(n->buffer, WLR_SCALE_FILTER_BILINEAR);
+		listen_to(&n->buffer->node.events.destroy, &n->destroy, preview_node_destroy);
+	} else {
+		struct wlr_scene_node *node = wl_container_of(walk->next, node, link);
+		n = node->data;
+	}
+	walk->next = n->buffer->node.link.next;
+
+	// Round both edges, not the size, so that neighbouring surfaces still touch.
+	const struct wlr_box *geometry = &walk->window->xdg->base->geometry;
+	int x = lround((sx - geometry->x) * walk->scale), y = lround((sy - geometry->y) * walk->scale);
+	int right = lround((sx - geometry->x + surface->current.width) * walk->scale);
+	int bottom = lround((sy - geometry->y + surface->current.height) * walk->scale);
+	wlr_scene_node_set_position(&n->buffer->node, x, y);
+	wlr_scene_buffer_set_dest_size(n->buffer, right > x ? right - x : 1, bottom > y ? bottom - y : 1);
+	if (n->surface == surface && n->seq == surface->current.seq) return;
+	n->surface = surface;
+	n->seq = surface->current.seq;
+	struct wlr_fbox source;
+	wlr_surface_get_buffer_source_box(surface, &source);
+	wlr_scene_buffer_set_source_box(n->buffer, &source);
+	wlr_scene_buffer_set_transform(n->buffer, surface->current.transform);
+	wlr_scene_buffer_set_buffer(n->buffer, &surface->buffer->base);
+}
+
+static void update_preview(struct window *w) {
+	struct preview_walk walk = { .window = w, .next = w->preview->children.next };
+	if (!wlr_box_empty(&w->preview_box) && w->xdg->base->geometry.width > 0) {
+		walk.scale = (double)w->preview_box.width / w->xdg->base->geometry.width;
+		wlr_xdg_surface_for_each_surface(w->xdg->base, preview_surface, &walk);
+	}
+	while (walk.next != &w->preview->children) {
+		struct wlr_scene_node *node = wl_container_of(walk.next, node, link);
+		walk.next = walk.next->next;
+		wlr_scene_node_destroy(node);
+	}
+}
+
+static void send_frame_done(struct wlr_surface *surface, int sx, int sy, void *data) {
+	wlr_surface_send_frame_done(surface, data);
+}
+
+static void surface_commit(struct wl_listener *l, void *data) {
+	// The windows themselves are hidden, so their damage does not lead to a frame.
+	struct output *o;
+	if (s.overview) wl_list_for_each(o, &s.outputs, link) wlr_output_schedule_frame(o->wlr);
+}
+
+static void surface_destroy(struct wl_listener *l, void *data) {
+	struct surface *f = wl_container_of(l, f, destroy);
+	wl_list_remove(&f->commit.link);
+	wl_list_remove(&f->destroy.link);
+	free(f);
+}
+
+static void new_surface(struct wl_listener *l, void *data) {
+	struct wlr_surface *surface = data;
+	struct surface *f = must_alloc(sizeof *f);
+	listen_to(&surface->events.commit, &f->commit, surface_commit);
+	listen_to(&surface->events.destroy, &f->destroy, surface_destroy);
+}
+
+// --- Pointer
+
+static struct window *window_at(double x, double y, struct wlr_surface **surface, double *sx, double *sy) {
+	*surface = NULL;
+	struct wlr_scene_node *node = wlr_scene_node_at(&s.scene->tree.node, x, y, sx, sy);
+	if (!node) return NULL;
+	if (node->type == WLR_SCENE_NODE_BUFFER) {
+		struct wlr_scene_surface *scene_surface =
+			wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
+		if (scene_surface) *surface = scene_surface->surface;
+	}
+	// The node itself can carry other data, so start at its parent.
+	struct wlr_scene_tree *tree = node->parent;
+	while (tree && !tree->node.data) tree = tree->node.parent;
+	return tree ? tree->node.data : NULL;
+}
+
+// Tells clients where the pointer is, after it or a window moved.
+static void point(uint32_t time) {
+	struct wlr_seat_pointer_state *state = &s.seat->pointer_state;
+	if (state->button_count > 0 && state->focused_surface && !wlr_seat_pointer_has_grab(s.seat)) {
+		// While dragging, as in selecting text, the surface keeps the pointer even outside of it.
+		wlr_seat_pointer_notify_motion(s.seat, time, s.cursor->x - s.drag_x, s.cursor->y - s.drag_y);
+		return;
+	}
+	struct wlr_surface *surface;
+	double sx, sy;
+	window_at(s.cursor->x, s.cursor->y, &surface, &sx, &sy);
+	if (!surface) {
+		wlr_cursor_set_xcursor(s.cursor, s.xcursors, "default");
+		wlr_seat_pointer_notify_clear_focus(s.seat);
+		return;
+	}
+	wlr_seat_pointer_notify_enter(s.seat, surface, sx, sy);
+	wlr_seat_pointer_notify_motion(s.seat, time, sx, sy);
+}
+
+static uint32_t now_msec(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static void cursor_motion(struct wl_listener *l, void *data) {
+	const struct wlr_pointer_motion_event *e = data;
+	wlr_cursor_move(s.cursor, &e->pointer->base, e->delta_x, e->delta_y);
+	point(e->time_msec);
+}
+
+static void cursor_motion_absolute(struct wl_listener *l, void *data) {
+	const struct wlr_pointer_motion_absolute_event *e = data;
+	wlr_cursor_warp_absolute(s.cursor, &e->pointer->base, e->x, e->y);
+	point(e->time_msec);
+}
+
+static void cursor_button(struct wl_listener *l, void *data) {
+	const struct wlr_pointer_button_event *e = data;
+	if (e->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		struct wlr_surface *surface;
+		double sx, sy;
+		struct window *w = window_at(s.cursor->x, s.cursor->y, &surface, &sx, &sy);
+		if (w) push((Event){ .tag = Event_WindowClicked, .payload.WindowClicked = { w->id } });
+		if (s.seat->pointer_state.button_count == 0) {
+			s.drag_x = s.cursor->x - sx;
+			s.drag_y = s.cursor->y - sy;
+		}
+	}
+	wlr_seat_pointer_notify_button(s.seat, e->time_msec, e->button, e->state);
+	if (s.seat->pointer_state.button_count == 0) point(e->time_msec);
+}
+
+static void cursor_axis(struct wl_listener *l, void *data) {
+	const struct wlr_pointer_axis_event *e = data;
+	wlr_seat_pointer_notify_axis(s.seat, e->time_msec, e->orientation, e->delta, e->delta_discrete,
+		e->source, e->relative_direction);
+}
+
+static void cursor_frame(struct wl_listener *l, void *data) {
+	wlr_seat_pointer_notify_frame(s.seat);
+}
+
+static void set_cursor(struct wl_listener *l, void *data) {
+	const struct wlr_seat_pointer_request_set_cursor_event *e = data;
+	if (e->seat_client == s.seat->pointer_state.focused_client)
+		wlr_cursor_set_surface(s.cursor, e->surface, e->hotspot_x, e->hotspot_y);
+}
+
+static void set_shape(struct wl_listener *l, void *data) {
+	const struct wlr_cursor_shape_manager_v1_request_set_shape_event *e = data;
+	if (e->seat_client == s.seat->pointer_state.focused_client)
+		wlr_cursor_set_xcursor(s.cursor, s.xcursors, wlr_cursor_shape_v1_name(e->shape));
+}
+
+static void set_capabilities(void) {
+	wlr_seat_set_capabilities(s.seat,
+		WL_SEAT_CAPABILITY_KEYBOARD | (s.pointers ? WL_SEAT_CAPABILITY_POINTER : 0));
+}
+
+static void pointer_destroy(struct wl_listener *l, void *data) {
+	struct pointer *p = wl_container_of(l, p, destroy);
+	wl_list_remove(&p->destroy.link);
+	free(p);
+	s.pointers--;
+	set_capabilities();
+}
+
+static void new_pointer(struct wlr_input_device *device) {
+	struct pointer *p = must_alloc(sizeof *p);
+	listen_to(&device->events.destroy, &p->destroy, pointer_destroy);
+	wlr_cursor_attach_input_device(s.cursor, device);
+	s.pointers++;
+	set_capabilities();
+}
+
+// --- Clipboard
+
+static void set_selection(struct wl_listener *l, void *data) {
+	const struct wlr_seat_request_set_selection_event *e = data;
+	wlr_seat_set_selection(s.seat, e->source, e->serial);
+}
+
+static void set_primary(struct wl_listener *l, void *data) {
+	const struct wlr_seat_request_set_primary_selection_event *e = data;
+	wlr_seat_set_primary_selection(s.seat, e->source, e->serial);
 }
 
 // --- Keyboard
@@ -248,6 +598,14 @@ static const Binding *find_binding(struct wlr_keyboard *kb, xkb_keycode_t code) 
 	return NULL;
 }
 
+// Ctrl+Alt+F1 and so on, which only mean something outside of a nested window.
+static bool switch_vt(struct wlr_keyboard *kb, xkb_keycode_t code) {
+	xkb_keysym_t sym = xkb_state_key_get_one_sym(kb->xkb_state, code);
+	if (!s.session || sym < XKB_KEY_XF86Switch_VT_1 || sym > XKB_KEY_XF86Switch_VT_12) return false;
+	wlr_session_change_vt(s.session, sym - XKB_KEY_XF86Switch_VT_1 + 1);
+	return true;
+}
+
 static void keyboard_key(struct wl_listener *l, void *data) {
 	struct keyboard *k = wl_container_of(l, k, key);
 	const struct wlr_keyboard_key_event *e = data;
@@ -257,6 +615,10 @@ static void keyboard_key(struct wl_listener *l, void *data) {
 		if (b) {
 			k->swallowed[e->keycode] = true;
 			push((Event){ .tag = Event_Pressed, .payload.Pressed = { b->action } });
+			return;
+		}
+		if (tracked && switch_vt(k->wlr, e->keycode + 8)) {
+			k->swallowed[e->keycode] = true;
 			return;
 		}
 	} else if (tracked && k->swallowed[e->keycode]) {
@@ -283,6 +645,7 @@ static void keyboard_destroy(struct wl_listener *l, void *data) {
 
 static void new_input(struct wl_listener *l, void *data) {
 	struct wlr_input_device *device = data;
+	if (device->type == WLR_INPUT_DEVICE_POINTER) new_pointer(device);
 	if (device->type != WLR_INPUT_DEVICE_KEYBOARD) return;
 	struct wlr_keyboard *wlr = wlr_keyboard_from_input_device(device);
 	// Layout comes from the XKB_DEFAULT_* variables.
@@ -300,25 +663,38 @@ static void new_input(struct wl_listener *l, void *data) {
 	listen_to(&wlr->events.modifiers, &k->modifiers, keyboard_modifiers);
 	listen_to(&device->events.destroy, &k->destroy, keyboard_destroy);
 	wlr_seat_set_keyboard(s.seat, wlr);
-	wlr_seat_set_capabilities(s.seat, WL_SEAT_CAPABILITY_KEYBOARD);
+	set_capabilities();
+}
+
+static void enter(struct window *w) {
+	struct wlr_keyboard *kb = wlr_seat_get_keyboard(s.seat);
+	wlr_seat_keyboard_notify_enter(s.seat, w->xdg->base->surface,
+		kb ? kb->keycodes : NULL, kb ? kb->num_keycodes : 0, kb ? &kb->modifiers : NULL);
 }
 
 static void focus(uint64_t id) {
 	struct window *w = find_window(id);
 	if (id && !w) return;
 	struct window *old = s.focused != id ? find_window(s.focused) : NULL;
-	if (old) wlr_xdg_toplevel_set_activated(old->xdg, false);
+	if (old) {
+		// An open menu would hold on to the keyboard.
+		struct wlr_xdg_popup *popup, *next;
+		wl_list_for_each_safe(popup, next, &old->xdg->base->popups, link) wlr_xdg_popup_destroy(popup);
+		wlr_xdg_toplevel_set_activated(old->xdg, false);
+	}
 	s.focused = id;
 	if (!w) {
 		wlr_seat_keyboard_notify_clear_focus(s.seat);
 		return;
 	}
-	wlr_scene_node_raise_to_top(&w->tree->node);
-	wlr_scene_node_raise_to_top(&s.bar->node);
 	wlr_xdg_toplevel_set_activated(w->xdg, true);
-	struct wlr_keyboard *kb = wlr_seat_get_keyboard(s.seat);
-	wlr_seat_keyboard_notify_enter(s.seat, w->xdg->base->surface,
-		kb ? kb->keycodes : NULL, kb ? kb->num_keycodes : 0, kb ? &kb->modifiers : NULL);
+	enter(w);
+}
+
+static void grab_end(struct wl_listener *l, void *data) {
+	// The grab ignored any change of focus.
+	struct window *w = find_window(s.focused);
+	if (w) enter(w);
 }
 
 // --- The boundary
@@ -341,20 +717,39 @@ bool vl_open(const Binding *bindings, size_t count) {
 	s.loop = wl_display_get_event_loop(s.display);
 	s.sigint = wl_event_loop_add_signal(s.loop, SIGINT, on_signal, NULL);
 	s.sigterm = wl_event_loop_add_signal(s.loop, SIGTERM, on_signal, NULL);
-	if (!(s.backend = wlr_backend_autocreate(s.loop, NULL))) return false;
+	if (!(s.backend = wlr_backend_autocreate(s.loop, &s.session))) return false;
 	if (!(s.renderer = wlr_renderer_autocreate(s.backend))) return false;
 	if (!wlr_renderer_init_wl_display(s.renderer, s.display)) return false;
 	if (!(s.allocator = wlr_allocator_autocreate(s.backend, s.renderer))) return false;
 
 	struct wlr_xdg_shell *shell = wlr_xdg_shell_create(s.display, 6);
-	if (!shell || !wlr_compositor_create(s.display, 6, s.renderer) ||
+	struct wlr_compositor *compositor = wlr_compositor_create(s.display, 6, s.renderer);
+	struct wlr_cursor_shape_manager_v1 *shapes = wlr_cursor_shape_manager_v1_create(s.display, 1);
+	if (!shell || !compositor || !shapes || !wlr_primary_selection_v1_device_manager_create(s.display) ||
 			!wlr_subcompositor_create(s.display) || !wlr_data_device_manager_create(s.display) ||
 			!(s.layout = wlr_output_layout_create(s.display)) || !(s.scene = wlr_scene_create()) ||
 			!(s.scene_layout = wlr_scene_attach_output_layout(s.scene, s.layout)) ||
+			!(s.window_layer = wlr_scene_tree_create(&s.scene->tree)) ||
+			!(s.preview_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.bar = wlr_scene_rect_create(&s.scene->tree, 0, 0, (float[]){ 0.8f, 0.1f, 0.2f, 1 })) ||
+			!(s.popup_layer = wlr_scene_tree_create(&s.scene->tree)) ||
+			!(s.cursor = wlr_cursor_create()) || !(s.xcursors = wlr_xcursor_manager_create(NULL, 24)) ||
 			!(s.seat = wlr_seat_create(s.display, "seat0")))
 		return false;
 	listen_to(&shell->events.new_toplevel, &s.new_toplevel, new_toplevel);
+	listen_to(&shell->events.new_popup, &s.new_popup, new_popup);
+	listen_to(&compositor->events.new_surface, &s.new_surface, new_surface);
+	listen_to(&s.cursor->events.motion, &s.motion, cursor_motion);
+	listen_to(&s.cursor->events.motion_absolute, &s.motion_absolute, cursor_motion_absolute);
+	listen_to(&s.cursor->events.button, &s.button, cursor_button);
+	listen_to(&s.cursor->events.axis, &s.axis, cursor_axis);
+	listen_to(&s.cursor->events.frame, &s.cursor_frame, cursor_frame);
+	listen_to(&s.seat->events.request_set_cursor, &s.set_cursor, set_cursor);
+	listen_to(&shapes->events.request_set_shape, &s.set_shape, set_shape);
+	listen_to(&s.seat->events.request_set_selection, &s.set_selection, set_selection);
+	listen_to(&s.seat->events.request_set_primary_selection, &s.set_primary, set_primary);
+	listen_to(&s.seat->events.keyboard_grab_end, &s.grab_end, grab_end);
+	wlr_cursor_attach_output_layout(s.cursor, s.layout);
 	listen_to(&s.backend->events.new_output, &s.new_output, new_output);
 	listen_to(&s.backend->events.new_input, &s.new_input, new_input);
 
@@ -391,14 +786,41 @@ static void run_command(const Command *c) {
 	switch (c->tag) {
 	case Command_Configure:
 		if (!(w = find_window(c->payload.Configure.id))) return;
-		wlr_xdg_toplevel_set_tiled(w->xdg, WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		// A window that chooses its own size is a dialog, and keeps its own borders.
+		wlr_xdg_toplevel_set_tiled(w->xdg, c->payload.Configure.w == 0 ? WLR_EDGE_NONE :
+			WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
+		wlr_xdg_toplevel_set_fullscreen(w->xdg, c->payload.Configure.fullscreen);
 		wlr_xdg_toplevel_set_size(w->xdg, c->payload.Configure.w, c->payload.Configure.h);
+		return;
+	case Command_Place:
+		if (!(w = find_window(c->payload.Place.id))) return;
+		wlr_scene_node_set_position(&w->tree->node, c->payload.Place.x, c->payload.Place.y);
+		wlr_scene_node_set_position(&w->popups->node, c->payload.Place.x, c->payload.Place.y);
+		return;
+	case Command_Raise:
+		if ((w = find_window(c->payload.Raise.id))) wlr_scene_node_raise_to_top(&w->tree->node);
 		return;
 	case Command_Focus:
 		focus(c->payload.Focus.id);
 		return;
 	case Command_Close:
 		if ((w = find_window(c->payload.Close.id))) wlr_xdg_toplevel_send_close(w->xdg);
+		return;
+	case Command_Overview:
+		s.overview = c->payload.Overview.on;
+		wlr_scene_node_set_enabled(&s.window_layer->node, !s.overview);
+		wlr_scene_node_set_enabled(&s.popup_layer->node, !s.overview);
+		wlr_scene_node_set_enabled(&s.preview_layer->node, s.overview);
+		return;
+	case Command_Preview:
+		if (!(w = find_window(c->payload.Preview.id))) return;
+		w->preview_box = (struct wlr_box){ c->payload.Preview.x, c->payload.Preview.y,
+			c->payload.Preview.w, c->payload.Preview.h };
+		wlr_scene_node_set_position(&w->preview->node, w->preview_box.x, w->preview_box.y);
+		update_preview(w);
+		return;
+	case Command_PadGrab:
+		vl_pad_grab(c->payload.PadGrab.id, c->payload.PadGrab.on);
 		return;
 	case Command_Bar:
 		wlr_scene_node_set_position(&s.bar->node, c->payload.Bar.x, c->payload.Bar.y);
@@ -413,12 +835,25 @@ static void run_command(const Command *c) {
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		wlr_scene_output_send_frame_done(o->scene, &now);
+		if (s.overview) wl_list_for_each(w, &s.windows, link)
+			if (!wlr_box_empty(&w->preview_box))
+				wlr_xdg_surface_for_each_surface(w->xdg->base, send_frame_done, &now);
+		if (s.pointers) point(now_msec()); // Something may have moved under it.
 		return;
 	}
 }
 
 void vl_submit(const Command *commands, size_t count) {
 	for (size_t i = 0; i < count; i++) run_command(&commands[i]);
+}
+
+static void session_active(struct wl_listener *l, void *data) {
+	gamepads_pause(!s.session->active);
+}
+
+bool vl_watch_gamepads(void) {
+	if (s.session) listen_to(&s.session->events.active, &s.session_active, session_active);
+	return gamepads_open(s.loop);
 }
 
 void vl_spawn(const char *command) {
@@ -454,6 +889,13 @@ void vl_close(void) {
 		stop_listening(&s.new_toplevel);
 		stop_listening(&s.new_output);
 		stop_listening(&s.new_input);
+		struct wl_listener *rest[] = { &s.new_popup, &s.new_surface, &s.motion, &s.motion_absolute, &s.button,
+			&s.axis, &s.cursor_frame, &s.set_cursor, &s.set_shape, &s.set_selection, &s.set_primary, &s.grab_end,
+			&s.session_active };
+		for (size_t i = 0; i < sizeof rest / sizeof *rest; i++) stop_listening(rest[i]);
+		gamepads_close();
+		if (s.xcursors) wlr_xcursor_manager_destroy(s.xcursors);
+		if (s.cursor) wlr_cursor_destroy(s.cursor);
 		if (s.scene) wlr_scene_node_destroy(&s.scene->tree.node);
 		if (s.allocator) wlr_allocator_destroy(s.allocator);
 		if (s.renderer) wlr_renderer_destroy(s.renderer);

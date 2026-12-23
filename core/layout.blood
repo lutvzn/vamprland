@@ -1,0 +1,450 @@
+/// Where windows live: columns on an endless strip, strips on stacked workspaces.
+namespace vamprland.core
+
+/// Height of the focus bar, which has room reserved under every tiled window.
+pub const BAR_H: i32 = 8
+
+@derive(Copy, Eq, Show)
+pub struct Output { pub id: u64, pub w: i32, pub h: i32 }
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+/// What a window was last told. Zero sizes let a dialog choose its own.
+@derive(Copy, Eq, Show)
+pub struct Size { pub w: i32, pub h: i32, pub fullscreen: bool }
+
+@derive(Copy, Eq, Show)
+pub struct Window {
+    pub id: u64,
+    /// The window this dialog belongs to, or 0 for a tiled window.
+    pub parent: u64,
+    /// The size the client drew, and the least it accepts.
+    pub w: i32,
+    pub h: i32,
+    pub min_w: i32,
+    pub min_h: i32,
+    pub sent: Option<Size>,
+}
+
+@derive(Eq, Show)
+pub struct Column {
+    /// Never empty.
+    pub windows: Vec<u64>,
+    pub row: u64,
+    pub width: u64,
+}
+
+@derive(Eq, Show)
+pub struct Workspace {
+    pub columns: Vec<Column>,
+    pub col: u64,
+    /// The window that covers the monitor, or 0. The strip keeps its place underneath.
+    pub fullscreen: u64,
+    /// A window that was clicked, which then has the focus instead of its dialogs, or 0.
+    pub picked: u64,
+    pub scroll: Anim,
+}
+
+pub struct State {
+    /// shortcut: windows only use the first output, until step 3 adds multiple monitors.
+    pub outputs: Vec<Output>,
+    /// Every mapped window, oldest first.
+    pub windows: Vec<Window>,
+    /// The last one is always empty, and no other is unless it is active.
+    pub spaces: Vec<Workspace>,
+    pub active: u64,
+    /// Position between workspaces: 1.5 is halfway from the second to the third.
+    pub view: Anim,
+    /// The selected window, or 0. It has the keyboard, except in the overview.
+    pub focus: u64,
+    pub overview: bool,
+    pub pads: vamprland.input.Pads,
+    /// The controller that C has taken over, or 0.
+    pub grabbed: u64,
+    pub running: bool,
+}
+
+pub fn Workspace.new() -> Workspace {
+    Workspace { columns: [], col: 0, fullscreen: 0, picked: 0, scroll: Anim.at(0.0) }
+}
+
+pub fn State.new() -> State {
+    State {
+        outputs: [], windows: [], spaces: [Workspace.new()], active: 0, view: Anim.at(0.0), focus: 0,
+        overview: false, pads: vamprland.input.Pads.new(), grabbed: 0, running: true,
+    }
+}
+
+@derive(Copy)
+priv struct Spot { space: u64, col: u64, row: u64 }
+
+pub fn State.window(s: State, id: u64) -> Option<Window> { s.windows.find { w => w.id == id } }
+
+/// The tiled window that a dialog belongs to in the end.
+pub fn State.root(s: State, id: u64) -> u64 {
+    loop (at: u64 = id) {
+        let .Some(w) = s.window(at) else { break at }
+        if w.parent == 0 { break at }
+        continue(w.parent)
+    }
+}
+
+pub fn State.is_under(s: State, id: u64, ancestor: u64) -> bool {
+    loop (at: u64 = id) {
+        if at == ancestor { break true }
+        let .Some(w) = s.window(at) else { break false }
+        if w.parent == 0 { break false }
+        continue(w.parent)
+    }
+}
+
+priv fn State.spot(s: State, tile: u64) -> Option<Spot> {
+    for space in 0..s.spaces.len() {
+        for col in 0..s.spaces[space].columns.len() {
+            if s.spaces[space].columns[col].windows.find_index({ w => w == tile }) is .Some(row) {
+                return .Some(Spot { space, col, row })
+            }
+        }
+    }
+    .None
+}
+
+/// The window that should have the focus on a workspace, or 0: the clicked one, or else the newest dialog
+/// of the focused tile, or else that tile itself.
+pub fn State.focused(s: State, space: u64) -> u64 {
+    let ws = s.spaces[space].clone()
+    if ws.columns.is_empty() { return 0 }
+    let column = ws.columns[ws.col].clone()
+    let top = column.windows[column.row]
+    let tile = top
+    if ws.picked != 0 && s.root(ws.picked) == tile { return ws.picked }
+    for w in s.windows { if w.id != tile && s.is_under(w.id, tile) { top = w.id } }
+    top
+}
+
+// --- Geometry
+
+/// One-third, one-half, two-thirds and full width, or more if a client insists.
+pub fn State.column_width(s: State, column: Column) -> i32 {
+    let full = s.outputs[0].w
+    let width = match column.width {
+        0 => full / 3,
+        1 => full / 2,
+        2 => full * 2 / 3,
+        _ => full,
+    }
+    for id in column.windows { if s.window(id) is .Some(w) { width = std.num.max(width, w.min_w) } }
+    width
+}
+
+/// Position on the strip, before scrolling.
+pub fn State.column_x(s: State, space: u64, col: u64) -> i32 {
+    let x: i32 = 0
+    for i in 0..col { x += s.column_width(s.spaces[space].columns[i]) }
+    x
+}
+
+/// Shares `total` equally, except that nobody gets less than their minimum.
+pub fn split(total: i32, mins: Vec<i32>) -> Vec<i32> {
+    let out = [0i32 for _ in mins]
+    let left = total
+    let open = mins.len().to_i32()
+    loop {
+        if open == 0 { return out }
+        let share = left / open
+        let before = open
+        for i in 0..mins.len() {
+            let least = std.num.max(1i32, mins[i])
+            if out[i] == 0 && least > share {
+                out[i] = least
+                left -= least
+                open -= 1
+            }
+        }
+        if open == before { break }
+    }
+    for i in 0..out.len() {
+        if out[i] == 0 {
+            out[i] = left / open
+            left -= out[i]
+            open -= 1
+        }
+    }
+    out
+}
+
+/// Where a window is on the monitor at this moment of any animation.
+pub fn State.rect(s: State, id: u64) -> Rect {
+    let o = s.outputs[0]
+    let nowhere = Rect { x: 0, y: 0, w: 0, h: 0 }
+    let .Some(spot) = s.spot(s.root(id)) else { return nowhere }
+    let top = spot.space.to_i32() * o.h - (s.view.now * o.h.to_f64()).to_i32()
+    if s.spaces[spot.space].fullscreen == id { return Rect { x: 0, y: top, w: o.w, h: o.h } }
+    let .Some(w) = s.window(id) else { return nowhere }
+    if w.parent != 0 {
+        let p = s.rect(w.parent)
+        return Rect { x: p.x + (p.w - w.w) / 2, y: std.num.max(top, p.y + (p.h - w.h) / 2), w: w.w, h: w.h }
+    }
+    let column = s.spaces[spot.space].columns[spot.col].clone()
+    let mins = [match s.window(t) { .Some(t) => t.min_h, .None => 0 } for t in column.windows]
+    let heights = split(o.h - BAR_H * column.windows.len().to_i32(), mins)
+    let y = top
+    for i in 0..spot.row { y += heights[i] + BAR_H }
+    let x = s.column_x(spot.space, spot.col) - s.spaces[spot.space].scroll.now.to_i32()
+    Rect { x, y, w: s.column_width(column), h: heights[spot.row] }
+}
+
+// --- Changes. They keep the structure valid; `settle` and `reveal` then fix up what follows from it.
+
+/// Adds a column next to the focused one.
+priv fn State.add_column(mut s: State, space: u64, move column: Column, take_focus: bool) {
+    let n = s.spaces[space].columns.len()
+    let at = if n == 0 { 0 } else { s.spaces[space].col + 1 }
+    s.spaces[space].columns.insert(at, move column) ?? ()
+    if take_focus { s.spaces[space].col = at }
+}
+
+priv fn State.take_column(mut s: State, space: u64, col: u64) -> Option<Column> {
+    // Closing a column on the left must not move what is on screen.
+    if col < s.spaces[space].col && !s.outputs.is_empty() {
+        let width = s.column_width(s.spaces[space].columns[col])
+        s.spaces[space].scroll.shift(0.0 - width.to_f64())
+    }
+    let column = s.spaces[space].columns.try_remove(col)
+    let n = s.spaces[space].columns.len()
+    if col < s.spaces[space].col || (s.spaces[space].col == n && n > 0) { s.spaces[space].col -= 1 }
+    column
+}
+
+/// Takes a tile out of its column, and the column out if that was the last one.
+priv fn State.take_tile(mut s: State, at: Spot) {
+    if s.spaces[at.space].columns[at.col].windows.len() == 1 {
+        let _ = s.take_column(at.space, at.col)
+        return
+    }
+    let _ = s.spaces[at.space].columns[at.col].windows.try_remove(at.row)
+    let n = s.spaces[at.space].columns[at.col].windows.len()
+    let row = s.spaces[at.space].columns[at.col].row
+    if at.row < row || row == n { s.spaces[at.space].columns[at.col].row = row - 1 }
+}
+
+priv fn alone(id: u64, width: u64) -> Column { Column { windows: [id], row: 0, width } }
+
+/// Tiles a window next to the focused column. Behind a fullscreen window it does not take the focus.
+priv fn State.tile(mut s: State, id: u64, space: u64) {
+    let covered = s.spaces[space].fullscreen != 0
+    s.add_column(space, alone(id, 1), !covered)
+}
+
+pub fn State.map(mut s: State, id: u64, parent: u64) {
+    let known = parent != 0 && s.window(parent).is_some()
+    s.windows.push(Window {
+        id, parent: if known { parent } else { 0 }, w: 0, h: 0, min_w: 0, min_h: 0, sent: .None,
+    })
+    // A new dialog takes the focus, even from a window that was clicked.
+    if known { for ws in mut s.spaces { ws.picked = 0 } }
+    if !known {
+        let active = s.active
+        s.tile(id, active)
+    }
+}
+
+pub fn State.unmap(mut s: State, id: u64) {
+    let .Some(w) = s.window(id) else { return }
+    let home = s.spot(s.root(id))
+    for i in 0..s.windows.len() {
+        if s.windows[i].parent == id {
+            s.windows[i].parent = w.parent
+            let child = s.windows[i].id
+            // A dialog that loses its last parent becomes a window like any other.
+            if w.parent == 0 { if home is .Some(h) { s.tile(child, h.space) } }
+        }
+    }
+    s.windows.retain { x => x.id != id }
+    for ws in mut s.spaces {
+        if ws.fullscreen == id { ws.fullscreen = 0 }
+        if ws.picked == id { ws.picked = 0 }
+    }
+    if s.spot(id) is .Some(at) { s.take_tile(at) }
+}
+
+/// A client can turn a window into a dialog, or back, while it is open.
+pub fn State.reparent(mut s: State, id: u64, wanted: u64) {
+    let .Some(w) = s.window(id) else { return }
+    let parent = if wanted != 0 && s.window(wanted).is_some() && !s.is_under(wanted, id) { wanted } else { 0 }
+    if w.parent == parent { return }
+    let home = s.spot(s.root(id))
+    if w.parent == 0 {
+        if home is .Some(at) { s.take_tile(at) }
+    } else if parent == 0 {
+        if home is .Some(at) { s.tile(id, at.space) }
+    }
+    for x in mut s.windows { if x.id == id { x.parent = parent } }
+    // A fullscreen window must stay on the workspace that it covers.
+    for ws in mut s.spaces { if ws.fullscreen == id { ws.fullscreen = 0 } }
+}
+
+/// Focuses a window that was clicked.
+pub fn State.pick(mut s: State, id: u64) {
+    let .Some(at) = s.spot(s.root(id)) else { return }
+    s.active = at.space
+    let covering = s.spaces[at.space].fullscreen
+    if covering != 0 && !s.is_under(id, covering) { s.spaces[at.space].fullscreen = 0 }
+    s.spaces[at.space].col = at.col
+    s.spaces[at.space].columns[at.col].row = at.row
+    s.spaces[at.space].picked = id
+}
+
+/// Where each window of the active workspace shows in the overview, side by side in the order of the strip.
+pub fn State.previews(s: State) -> Vec<(u64, Rect)> {
+    let o = s.outputs[0]
+    let out: Vec<(u64, Rect)> = []
+    let shown = [w for w in s.windows if s.spot(s.root(w.id)) is .Some(at) && at.space == s.active && w.w > 0 && w.h > 0]
+    if shown.is_empty() { return out }
+    let ids: Vec<u64> = []
+    for c in s.spaces[s.active].columns {
+        for tile in c.windows { for w in shown { if s.root(w.id) == tile { ids.push(w.id) } } }
+    }
+    let cell = o.w / ids.len().to_i32()
+    for i in 0..ids.len() {
+        let .Some(w) = s.window(ids[i]) else { continue }
+        let room_w = std.num.max(1i32, cell * 9 / 10).to_f64()
+        let room_h = std.num.max(1i32, o.h * 7 / 10).to_f64()
+        let scale = std.num.min(1.0, std.num.min(room_w / w.w.to_f64(), room_h / w.h.to_f64()))
+        let pw = std.num.max(1i32, (w.w.to_f64() * scale).to_i32())
+        let ph = std.num.max(1i32, (w.h.to_f64() * scale).to_i32())
+        out.push((w.id, Rect { x: cell * i.to_i32() + (cell - pw) / 2, y: (o.h - ph) / 2, w: pw, h: ph }))
+    }
+    out
+}
+
+pub fn State.set_fullscreen(mut s: State, id: u64, on: bool) {
+    let .Some(at) = s.spot(s.root(id)) else { return }
+    if on {
+        s.spaces[at.space].fullscreen = id
+        s.spaces[at.space].col = at.col
+        s.spaces[at.space].columns[at.col].row = at.row
+    } else if s.spaces[at.space].fullscreen == id {
+        s.spaces[at.space].fullscreen = 0
+    }
+}
+
+pub fn State.act(mut s: State, action: vamprland.input.Action) {
+    let a = s.active
+    match action {
+        .WorkspaceUp => {
+            if a > 0 { s.active = a - 1 }
+            return
+        }
+        .WorkspaceDown => {
+            if a + 1 < s.spaces.len() { s.active = a + 1 }
+            return
+        }
+        .Fullscreen => {
+            let covering = s.spaces[a].fullscreen
+            let id = if covering != 0 { covering } else { s.focused(a) }
+            s.set_fullscreen(id, covering == 0)
+            return
+        }
+        .Overview => {
+            s.overview = !s.overview
+            return
+        }
+        .OpenSelection => {
+            s.overview = false
+            return
+        }
+        .Terminal | .CloseWindow | .Quit => return,
+        _ => {}
+    }
+    // Everything else rearranges the strip, so uncover it.
+    s.spaces[a].fullscreen = 0
+    s.spaces[a].picked = 0
+    let n = s.spaces[a].columns.len()
+    if n == 0 { return }
+    let c = s.spaces[a].col
+    let row = s.spaces[a].columns[c].row
+    let rows = s.spaces[a].columns[c].windows.len()
+    match action {
+        .FocusLeft => { if c > 0 { s.spaces[a].col = c - 1 } }
+        .FocusRight => { if c + 1 < n { s.spaces[a].col = c + 1 } }
+        .FocusUp => { if row > 0 { s.spaces[a].columns[c].row = row - 1 } }
+        .FocusDown => { if row + 1 < rows { s.spaces[a].columns[c].row = row + 1 } }
+        .MoveLeft => {
+            if c > 0 {
+                s.spaces[a].columns.swap(c, c - 1)
+                s.spaces[a].col = c - 1
+            }
+        }
+        .MoveRight => {
+            if c + 1 < n {
+                s.spaces[a].columns.swap(c, c + 1)
+                s.spaces[a].col = c + 1
+            }
+        }
+        .StackIn => {
+            if c + 1 < n {
+                let id = s.spaces[a].columns[c + 1].windows[0]
+                s.take_tile(Spot { space: a, col: c + 1, row: 0 })
+                s.spaces[a].columns[c].windows.push(id)
+            }
+        }
+        .StackOut => {
+            if rows > 1 {
+                let id = s.spaces[a].columns[c].windows[row]
+                let width = s.spaces[a].columns[c].width
+                s.take_tile(Spot { space: a, col: c, row })
+                s.add_column(a, alone(id, width), true)
+            }
+        }
+        .CycleWidth => { s.spaces[a].columns[c].width = (s.spaces[a].columns[c].width + 1) % 4 }
+        .MoveToWorkspaceUp => { if a > 0 { s.send_column(a, a - 1) } }
+        .MoveToWorkspaceDown => { if a + 1 < s.spaces.len() { s.send_column(a, a + 1) } }
+        .Terminal | .CloseWindow | .Quit | .Fullscreen | .Overview | .OpenSelection | .WorkspaceUp | .WorkspaceDown => {}
+    }
+}
+
+priv fn State.send_column(mut s: State, from: u64, to: u64) {
+    let col = s.spaces[from].col
+    if s.take_column(from, col) is .Some(column) {
+        s.spaces[to].fullscreen = 0
+        s.add_column(to, column.clone(), true)
+        s.active = to
+    }
+}
+
+/// Restores the rule about empty workspaces, without moving what is on screen.
+pub fn State.settle(mut s: State) {
+    loop (i: u64 = 0) {
+        if i + 1 >= s.spaces.len() { break }
+        if i == s.active || !s.spaces[i].columns.is_empty() { continue(i + 1) }
+        let _ = s.spaces.try_remove(i)
+        if i < s.active { s.active -= 1 }
+        if i.to_f64() < s.view.now { s.view.shift(-1.0) }
+        continue(i)
+    }
+    let n = s.spaces.len()
+    if !s.spaces[n - 1].columns.is_empty() {
+        s.spaces.push(Workspace.new())
+    } else if n > 1 && s.active == n - 2 && s.spaces[n - 2].columns.is_empty() {
+        let _ = s.spaces.pop() ?? Workspace.new()
+    }
+    s.view.retarget(s.active.to_f64())
+}
+
+/// Scrolls just far enough to show the whole focused column of every workspace.
+pub fn State.reveal(mut s: State) {
+    for i in 0..s.spaces.len() {
+        if s.spaces[i].columns.is_empty() { continue }
+        let col = s.spaces[i].col
+        let x = s.column_x(i, col)
+        let w = s.column_width(s.spaces[i].columns[col])
+        let full = s.outputs[0].w
+        let to = s.spaces[i].scroll.to.to_i32()
+        if x + w > to + full { to = x + w - full }
+        // Second, so that a column wider than the monitor shows its start.
+        if x < to || w > full { to = x }
+        s.spaces[i].scroll.retarget(std.num.max(0i32, to).to_f64())
+    }
+}

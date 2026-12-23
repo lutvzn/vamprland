@@ -10,6 +10,15 @@ pub fn main() -> u8 {
         vamprland.shim.Shim.spawn(terminal)
 
         let state = vamprland.core.State.new()
+        // shortcut: environment variables stand in for the configuration file of step 3.
+        if std.sys.Env.var("VAMPRLAND_GAMEPAD") is .Some(setting) {
+            if vamprland.input.opener(setting) is .Some(opener) {
+                state.pads.opener = opener.clone()
+                if !vamprland.shim.Shim.watch_gamepads() { std.sys.Stdio.eprintln("Cannot watch for controllers") }
+            } else {
+                std.sys.Stdio.eprintln("VAMPRLAND_GAMEPAD can be guide or select+start, not ${setting}")
+            }
+        }
         let events: [vamprland.core.Event; 64] = [.Quit; 64]
         let commands: Vec<vamprland.core.Command> = []
         while state.running {

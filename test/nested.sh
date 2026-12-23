@@ -1,9 +1,28 @@
 #!/bin/bash
-# Step 0 end to end, nested in a private X server: type in foot, resize it, watch the bar move, close, quit.
-# Run it from the repository, inside the toolbox. SHOT=file.png keeps the last screenshot.
+# End to end, nested in private X servers. Run it from the repository, inside the toolbox:
+# test/nested.sh runs every scenario at once, test/nested.sh NAME only that one.
+# SHOT=file.png keeps the last screenshot of a single scenario.
 set -euo pipefail
-mkdir -p build
-blood build vamprland.main -o build/vamprland
+
+if [ $# = 0 ]; then
+    mkdir -p build
+    blood build vamprland.main -o build/vamprland
+    logs=$(mktemp -d)
+    trap 'rm -rf "$logs"' EXIT
+    declare -A jobs
+    for name in basics scrolling fullscreen dialog firefox overview; do
+        "$0" "$name" >"$logs/$name" 2>&1 &
+        jobs[$name]=$!
+    done
+    failed=
+    for name in "${!jobs[@]}"; do
+        wait "${jobs[$name]}" || failed="$failed $name"
+        sed "s/^/$name: /" "$logs/$name"
+    done
+    [ -z "$failed" ] || { echo "FAIL:$failed"; exit 1; }
+    echo PASS
+    exit
+fi
 
 tmp=$(mktemp -d)
 xvfb= vl= window=
@@ -27,7 +46,8 @@ export HOME=$tmp SHELL=/bin/sh XDG_RUNTIME_DIR=$tmp/run WLR_BACKENDS=x11 WLR_REN
 export LC_ALL=C.UTF-8
 unset WAYLAND_DISPLAY
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-Xvfb -displayfd 3 -screen 0 1280x800x24 3>"$tmp/display" 2>/dev/null &
+# Without -noreset it drops new connections whenever its last client, such as xdotool, leaves.
+Xvfb -noreset -displayfd 3 -screen 0 1280x800x24 3>"$tmp/display" 2>/dev/null &
 xvfb=$!
 wait_for "Xvfb" test -s "$tmp/display"
 DISPLAY=:$(cat "$tmp/display")
@@ -49,59 +69,227 @@ clean_exit() {
     wait "$vl" || status=$?
     vl=
     [ "$status" = 0 ] || fail "exit status $status"
-    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ] || fail "left behind: $(ls -A "$XDG_RUNTIME_DIR")"
+    local left
+    left=$(find "$XDG_RUNTIME_DIR" -name 'wayland-*')
+    [ -z "$left" ] || fail "left behind: $left"
     wait_for "foot to exit" no_foot
 }
 # A toolbox shares the host's processes, so only look for our own foot.
 app_id=vamprland-test-$$
 no_foot() { ! pgrep -f "^foot .*--app-id=$app_id" >/dev/null; }
-bar() { # Width of the bar, from a screenshot of the bottom row of the nested window.
-    magick import -window "$window" "$tmp/shot.png"
-    magick "$tmp/shot.png" -gravity South -crop 0x1+0+2 +repage txt:- | grep -c '#CC1933' || true
+shot() { magick import -window "$window" "$tmp/shot.png"; }
+bar() { # Left edge and width of the focus bar in the bottom row, or nothing.
+    shot
+    magick "$tmp/shot.png" -gravity South -crop 0x1+0+2 +repage txt:- |
+        awk -F, '/#CC1933/ { if (!n++) x = $1 } END { if (n) print x, n }'
 }
 bar_is() { [ "$(bar)" = "$1" ]; }
-typed() { xdotool type --delay 20 "$1"; xdotool key Return; }
-columns() { # Asks the shell inside foot for its size, which also proves that typing works.
+expect_bar() { wait_for "the bar at '$1' $2" bar_is "$1"; }
+size() { # Rows and columns, from the shell inside the focused foot. It also proves that typing works.
     rm -f "$tmp/size"
-    typed "stty size > $tmp/size"
+    xdotool type --delay 20 "stty size > $tmp/size"
+    xdotool key Return
     wait_for "typing in foot" test -s "$tmp/size"
-    cut -d' ' -f2 "$tmp/size"
+    cat "$tmp/size"
+}
+foot="exec foot --config=/dev/null --app-id=$app_id"
+
+# The nested window is 1024x768, so a half is 512 and two-thirds 682.
+basics() {
+    start "$foot"
+    expect_bar "0 512" "under foot"
+    local half wider before after
+    half=$(size)
+    xdotool key alt+r
+    expect_bar "0 682" "after a resize"
+    wider=$(size)
+    [ "${wider#* }" -gt "${half#* }" ] || fail "foot did not grow: $half to $wider"
+    echo "typing and resizing work: $half to $wider"
+
+    # A still desktop must not redraw. 100 clock ticks are a second of CPU.
+    ticks() { awk '{ print $14 + $15 }' "/proc/$vl/stat"; }
+    before=$(ticks); sleep 2; after=$(ticks)
+    [ $((after - before)) -le 4 ] || fail "used $((after - before)) ticks of CPU in 2 idle seconds"
+
+    xdotool key alt+q
+    wait_for "foot to close" no_foot
+    expect_bar "" "with no window"
+    xdotool key alt+Return
+    expect_bar "0 512" "under a second foot"
+    xdotool key alt+Escape
+    clean_exit
+    for signal in INT TERM; do
+        start true
+        kill -$signal "$vl"
+        clean_exit
+    done
+    echo "closing, quitting and signals work"
 }
 
-start "exec foot --config=/dev/null --app-id=$app_id"
-eval "$(xdotool getwindowgeometry --shell "$window")"
-wait_for "the bar at half of $WIDTH" bar_is $((WIDTH / 2))
-half=$(columns)
-echo "typing works, foot has $half columns"
+scrolling() {
+    start "$foot"
+    expect_bar "0 512" "under the first window"
+    local first stacked seen
+    first=$(size)
+    xdotool key alt+Return
+    expect_bar "512 512" "under the second window"
+    xdotool key alt+Return
+    seen=
+    for _ in 1 2 3 4 5 6; do seen="$seen [$(bar)]"; done
+    sleep 0.5
+    expect_bar "512 512" "after scrolling to the third window"
+    echo "scrolled to the third window:$seen"
+    xdotool key alt+Left alt+Left
+    expect_bar "0 512" "back at the first window"
+    [ "$(size)" = "$first" ] || fail "opening windows changed the first from $first to $(size)"
 
-xdotool key alt+r
-seen=
-for _ in 1 2 3 4 5 6 7 8; do seen="$seen $(bar)"; done
-wait_for "the bar at two-thirds" bar_is $((WIDTH * 2 / 3))
-wider=$(columns)
-[ "$wider" -gt "$half" ] || fail "foot did not grow: $half to $wider columns"
-echo "resizing works, foot has $wider columns; bar on the way to $((WIDTH * 2 / 3)):$seen"
+    xdotool key alt+comma
+    sleep 0.3
+    stacked=$(size)
+    [ "${stacked% *}" -lt $((${first% *} * 6 / 10)) ] && [ "${stacked#* }" = "${first#* }" ] ||
+        fail "stacking changed $first to $stacked"
+    xdotool key alt+j alt+period
+    expect_bar "512 512" "under the window that left the stack"
+    [ "$(size)" = "$first" ] || fail "unstacking gave $(size), not $first"
+    echo "stacking works: $first to $stacked and back"
 
-# A still desktop must not redraw. 100 clock ticks are a second of CPU.
-ticks() { awk '{ print $14 + $15 }' "/proc/$vl/stat"; }
-before=$(ticks); sleep 2; after=$(ticks)
-[ $((after - before)) -le 4 ] || fail "used $((after - before)) ticks of CPU in 2 idle seconds"
-
-xdotool key alt+q
-wait_for "foot to close" no_foot
-wait_for "the bar to disappear" bar_is 0
-echo "closing works"
-
-xdotool key alt+Return
-wait_for "a second foot" bar_is $((WIDTH * 2 / 3))
-xdotool key alt+Escape
-clean_exit
-echo "quitting with a client open works"
-
-for signal in INT TERM; do
-    start true
-    kill -$signal "$vl"
+    xdotool key alt+Down
+    expect_bar "" "on an empty workspace"
+    xdotool key alt+Return
+    expect_bar "0 512" "on the second workspace"
+    xdotool key alt+Up
+    expect_bar "512 512" "back on the first workspace"
+    xdotool key alt+shift+Down
+    expect_bar "512 512" "after moving the column to the second workspace"
+    echo "workspaces work"
+    xdotool key alt+Escape
     clean_exit
-done
-echo "SIGINT and SIGTERM work"
-echo PASS
+}
+
+fullscreen() {
+    # Only the first one; Alt+Return runs the same command again.
+    start "[ -e $tmp/started ] || flag=--fullscreen; touch $tmp/started; $foot \$flag"
+    sleep 1
+    expect_bar "" "in fullscreen that the client asked for"
+    local full
+    full=$(size)
+    xdotool key alt+f
+    expect_bar "0 512" "after fullscreen"
+    xdotool key alt+Return
+    expect_bar "512 512" "under a second window"
+    local tiled
+    tiled=$(size)
+    xdotool key alt+f
+    expect_bar "" "in fullscreen"
+    [ "$(size)" = "$full" ] || fail "fullscreen gave $(size), not $full"
+    xdotool key alt+f
+    expect_bar "512 512" "where the window was"
+    [ "$(size)" = "$tiled" ] || fail "leaving fullscreen gave $(size), not $tiled"
+    echo "fullscreen works: $tiled to $full and back"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+pixel() { shot; magick "$tmp/shot.png" -format "%[hex:p{$1}]" info:; }
+pixel_is() { [ "$(pixel "$1")" = "$2" ]; }
+dialog() {
+    start "exec env GDK_BACKEND=wayland GSETTINGS_BACKEND=memory python3 test/dialog.py"
+    wait_for "the dialog over the middle of its parent" pixel_is 256,380 00FF00
+    pixel_is 60,700 0000FF || fail "the parent is not visible around the dialog, but $(pixel 60,700)"
+    xdotool key alt+q
+    wait_for "the dialog to close" pixel_is 256,380 0000FF
+    expect_bar "0 512" "under the parent"
+    echo "dialogs work"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+click() { xdotool mousemove --window "$window" "$1" "$2"; sleep 0.1; xdotool click ${3:-1}; sleep 0.2; }
+paste_in_foot() { # Writes the clipboard to a file by way of foot and cat.
+    rm -f "$tmp/pasted"
+    xdotool type --delay 20 "cat > $tmp/pasted"
+    xdotool key Return ctrl+shift+v Return ctrl+d
+}
+pasted() { [ "$(cat "$tmp/pasted" 2>/dev/null)" = "$1" ]; }
+firefox() {
+    mkdir "$tmp/profile"
+    cat >"$tmp/profile/user.js" <<'JS'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("termsofuse.bypassNotification", true);
+JS
+    echo '<body style="margin:0"><textarea style="width:100%;height:100vh;border:0;background:#0f0"></textarea>' \
+        >"$tmp/page.html"
+    start "[ -e $tmp/started ] || { touch $tmp/started; $foot; }
+        MOZ_ENABLE_WAYLAND=1 exec firefox --no-remote --profile $tmp/profile file://$tmp/page.html"
+    expect_bar "0 512" "under foot"
+    xdotool key alt+Return
+    expect_bar "512 512" "under Firefox"
+    for _ in 1 2 3; do pixel_is 768,500 00FF00 && break; sleep 5; done
+    wait_for "the page" pixel_is 768,500 00FF00
+
+    click 768 500
+    xdotool type --delay 50 fromfox
+    click 768 500 3
+    sleep 0.5
+    shot
+    cp "$tmp/shot.png" "$tmp/menu.png"
+    [ "$(magick "$tmp/menu.png" -crop 200x200+790+400 +repage -format %k info:)" -gt 1 ] || fail "no context menu"
+    xdotool key a
+    sleep 0.3
+    click 768 500 3
+    sleep 0.5
+    xdotool key c
+    sleep 0.3
+    click 200 400
+    expect_bar "0 512" "under foot after a click"
+    paste_in_foot
+    wait_for "text from Firefox's menu in foot" pasted fromfox
+    echo "menus and copying from Firefox to foot work"
+
+    xdotool type --delay 20 "clear; echo fromfoot"
+    xdotool key Return
+    sleep 0.3
+    xdotool mousemove --window "$window" 20 34 click --repeat 2 --delay 60 1
+    sleep 0.2
+    xdotool key ctrl+shift+c
+    click 768 500
+    expect_bar "512 512" "under Firefox after a click"
+    xdotool key ctrl+a ctrl+v
+    sleep 0.3
+    xdotool type --delay 50 -- "-andback"
+    xdotool key ctrl+a ctrl+c
+    sleep 0.3
+    xdotool key alt+Left
+    expect_bar "0 512" "under foot"
+    paste_in_foot
+    wait_for "text from foot, through Firefox" pasted fromfoot-andback
+    echo "copying from foot to Firefox works"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+overview() {
+    start "$foot -o colors-dark.background=0000ff"
+    expect_bar "0 512" "under the first window"
+    xdotool key alt+Return
+    expect_bar "512 512" "under the second window"
+    sleep 0.5
+    pixel_is 10,700 0000FF || fail "the window is $(pixel 10,700)"
+    xdotool key alt+o
+    # Two windows of 512x760 become two of about 362x537 at 75 and 587, above the middle row.
+    wait_for "previews instead of windows" pixel_is 10,700 000000
+    wait_for "the first preview" pixel_is 256,600 0000FF
+    pixel_is 768,600 0000FF || fail "no second preview, but $(pixel 768,600)"
+    # The preview has to stay live, and keys must not reach the window.
+    xdotool type "x"
+    click 256 400
+    expect_bar "0 512" "under the window that was clicked"
+    [ -n "$(size)" ]
+    echo "previews work"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+"$1"
