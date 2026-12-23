@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["vl_*"]
         linux: Link {
-            c_sources: ["shim.c", "gamepad.c"]
+            c_sources: ["shim.c", "gamepad.c", "panels.c", "ui.c"]
             c_flags: [
                 "-std=c11",
                 "-Wall",
@@ -16,8 +16,18 @@ Package {
                 "-I/usr/include/wlroots-0.20",
                 "-I/usr/include/pixman-1",
                 "-I/usr/include/libdrm",
+                "-I.",
+                "-I/usr/include/pango-1.0",
+                "-I/usr/include/cairo",
+                "-I/usr/include/harfbuzz",
+                "-I/usr/include/librsvg-2.0",
+                "-I/usr/include/gdk-pixbuf-2.0",
+                "-I/usr/include/glib-2.0",
             ]
-            libs: ["wlroots-0.20", "wayland-server", "xkbcommon", "udev", "m"]
+            libs: [
+                "wlroots-0.20", "wayland-server", "xkbcommon", "udev", "m",
+                "pangocairo-1.0", "pango-1.0", "cairo", "rsvg-2", "gobject-2.0", "glib-2.0",
+            ]
         }
     }
 }

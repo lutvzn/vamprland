@@ -9,6 +9,8 @@ pub enum Event {
     OutputAdded { id: u64, key: u64, x: i32, w: i32, h: i32 },
     OutputChanged { id: u64, x: i32, w: i32, h: i32 },
     OutputRemoved { id: u64 },
+    /// What panels leave of an output. Follows `OutputAdded` and `OutputChanged` if that is not everything.
+    OutputArea { id: u64, x: i32, y: i32, w: i32, h: i32 },
     /// A new window is waiting for its first `Configure`. A dialog has a parent; for others it is 0.
     WindowOpened { id: u64, parent: u64 },
     WindowMapped { id: u64, parent: u64 },
@@ -19,14 +21,37 @@ pub enum Event {
     /// The client asks to enter or leave fullscreen.
     WindowFullscreen { id: u64, on: bool },
     WindowClicked { id: u64 },
+    WindowApp { id: u64, app: u64 },
     /// Only for clicks outside of any window.
     OutputClicked { id: u64 },
+    /// Input that belongs to the overview while it is open. `ch` is the character that a key stands for, or 0.
+    UiKey { sym: u32, ch: u32 },
+    UiClicked { output: u64, x: i32, y: i32 },
+    UiScrolled { output: u64, steps: i32 },
     PadAdded { id: u64 },
     PadRemoved { id: u64 },
     PadButton { id: u64, code: u32, down: bool },
     Pressed { action: vamprland.input.Action },
     /// The output is ready for a new frame, and wants a `Render` in return.
     Frame { output: u64, time_ns: u64 },
+}
+
+@repr(u32) @derive(abi.C, Copy, Eq, Show)
+pub enum Style {
+    // Below the previews.
+    Floor,
+    Space,
+    Frame,
+    // Above them.
+    Band,
+    Title,
+    Close,
+    Search,
+    Panel,
+    Icon,
+    Dot,
+    Grid,
+    App,
 }
 
 /// What C should do. Commands for objects that are gone are ignored.
@@ -36,14 +61,24 @@ pub enum Command {
     Configure { id: u64, w: i32, h: i32, fullscreen: bool },
     /// Positions here and below are relative to the output.
     Place { id: u64, output: u64, x: i32, y: i32 },
-    Raise { id: u64 },
+    /// Brings a window to the front, `over` also in front of panels.
+    Raise { id: u64, over: bool },
     /// Gives the window the keyboard. ID 0 clears the focus.
     Focus { id: u64 },
     Close { id: u64 },
     /// Shows previews instead of windows.
     Overview { on: bool },
-    /// Shows a scaled live copy of the window in the overview. A width of 0 removes it.
-    Preview { id: u64, output: u64, x: i32, y: i32, w: i32, h: i32 },
+    /// Shows a scaled copy of the window in the overview, which updates less often unless `live`. A width of 0
+    /// removes it.
+    Preview { id: u64, output: u64, x: i32, y: i32, w: i32, h: i32, live: bool },
+    /// Draws one part of the overview. Slots count up from 0, below and above the previews separately. `text` and
+    /// `icon` were given to C before; `window` instead stands for its title.
+    Item {
+        output: u64, slot: u32, style: Style, selected: bool, x: i32, y: i32, w: i32, h: i32,
+        text: u64, icon: u64, window: u64,
+    },
+    /// How many slots are in use.
+    Items { output: u64, below: u32, above: u32 },
     /// Hides the controller from everyone else, as soon as nothing on it is held.
     PadGrab { id: u64, on: bool },
     /// Adds a monitor when nested, for testing.
@@ -81,13 +116,15 @@ priv fn arrange(mut s: State, before: Vec<(u64, u64, Rect)>, mut out: Vec<Comman
         }
     }
     // Tiles only overlap while they slide. Above them come dialogs, then fullscreen windows with their own dialogs.
-    for w in s.windows { if w.parent != 0 { out.push(.Raise { id: w.id }) } }
+    for w in s.windows { if w.parent != 0 { out.push(.Raise { id: w.id, over: false }) } }
     for m in s.monitors {
         for ws in m.spaces {
             if ws.fullscreen == 0 { continue }
-            out.push(.Raise { id: ws.fullscreen })
+            out.push(.Raise { id: ws.fullscreen, over: true })
             for w in s.windows {
-                if w.id != ws.fullscreen && s.is_under(w.id, ws.fullscreen) { out.push(.Raise { id: w.id }) }
+                if w.id != ws.fullscreen && s.is_under(w.id, ws.fullscreen) {
+                    out.push(.Raise { id: w.id, over: true })
+                }
             }
         }
     }
@@ -108,10 +145,9 @@ priv fn place_all(s: State, mon: u64, mut out: Vec<Command>) {
         for id in here {
             let r = Rect { x: 0, y: 0, w: 0, h: 0 }
             for p in previews { if p.0 == id { r = p.1 } }
-            out.push(.Preview { id, output, x: r.x, y: r.y, w: r.w, h: r.h })
-            if id == s.focus { out.push(.Bar { output, x: r.x, y: r.y + r.h, w: r.w, h: BAR_H }) }
+            out.push(.Preview { id, output, x: r.x, y: r.y, w: r.w, h: r.h, live: id == s.focus })
         }
-        if s.focus == 0 && mon == s.current { out.push(.Bar { output, x: 0, y: 0, w: 0, h: BAR_H }) }
+        if mon == s.current { out.push(.Bar { output, x: 0, y: 0, w: 0, h: BAR_H }) }
         return
     }
     for id in here {
@@ -149,7 +185,7 @@ priv fn switch_overview(s: State, mut out: Vec<Command>) {
     out.push(.Overview { on: s.overview })
     out.push(.Focus { id: if s.overview { 0 } else { s.focus } })
     if s.overview { return }
-    for w in s.windows { out.push(.Preview { id: w.id, output: 0, x: 0, y: 0, w: 0, h: 0 }) }
+    for w in s.windows { out.push(.Preview { id: w.id, output: 0, x: 0, y: 0, w: 0, h: 0, live: false }) }
 }
 
 pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
@@ -175,6 +211,9 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
             s.resize(id, x, w, h)
             before.clear()
         }
+        .OutputArea { id, x, y, w, h } => {
+            for m in mut s.monitors { if m.id == id { m.area = Rect { x, y, w, h } } }
+        }
         // Switching to another VT removes every output for a while, so windows have to survive without one.
         .OutputRemoved { id } => {
             s.disconnect(id)
@@ -186,7 +225,7 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
             if m.id == 0 || (parent != 0 && s.window(parent).is_some()) {
                 out.push(.Configure { id, w: 0, h: 0, fullscreen: false })
             } else {
-                out.push(.Configure { id, w: m.w / 2, h: std.num.max(1, m.h - BAR_H), fullscreen: false })
+                out.push(.Configure { id, w: m.area.w / 2, h: std.num.max(1, m.area.h - BAR_H), fullscreen: false })
             }
             return
         }
@@ -202,6 +241,9 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
             s.overview = false
         }
         .OutputClicked { id } => { s.current = s.monitors.find_index({ m => m.id == id }) ?? s.current }
+        .WindowApp { id, app } => { for w in mut s.windows { if w.id == id { w.app = app } } }
+        // Up to the shell.
+        .UiKey { .. } | .UiClicked { .. } | .UiScrolled { .. } => return
         .PadAdded { .. } => return
         .PadRemoved { id } => s.pads.unplug(id)
         .PadButton { id, code, down } => {

@@ -41,11 +41,20 @@ test/nested.sh                                   # end to end, in private X serv
 | Alt+Ctrl+Left/Right | Focus the monitor on the left or right |
 | Alt+Ctrl+Shift+Left/Right | Move the column to that monitor |
 | Alt+F | Fullscreen |
-| Alt+O | Overview of the open windows; press again or click a window to leave |
+| Alt+O | Overview, see below |
 | Alt+Escape | Quit |
 | Ctrl+Alt+F1–F12 | Switch virtual terminal, when not nested |
 
 The keyboard layout comes from `XKB_DEFAULT_LAYOUT`. Click a window to focus it.
+
+## Overview
+
+Alt+O shows live previews of the windows, with the workspaces above and below, and a dash with pinned and
+running apps. Type to search for an app, and press Enter to start it. The last button of the dash shows all
+apps. Arrow keys select, Enter opens, and Escape goes back one step. Everything also works with clicks, and
+the wheel changes workspace.
+
+Panels, wallpapers and launchers that use wlr-layer-shell work, such as Waybar and fuzzel.
 
 ## Configure
 
@@ -55,6 +64,7 @@ is reported on the terminal and only costs the setting that it is in.
 ```toml
 terminal = "foot"       # what startup and Alt+Return run
 animation-ms = 250      # 0 turns animations off
+pinned = ["firefox"]    # always in the dash: names of .desktop files without the ending
 gamepad = "guide"       # or "select+start": opens the overview; without it controllers are ignored
 
 # Monitors go from left to right in this order, and others to the right of them.
@@ -77,7 +87,7 @@ log. Keys use their [XKB names](https://xkbcommon.org/doc/current/xkbcommon-keys
 
 `terminal`, `close-window`, `quit`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-left`,
 `move-right`, `stack-in`, `stack-out`, `cycle-width`, `fullscreen`, `overview`, `open-selection`,
-`workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
+`nav-left`, `nav-right`, `nav-up`, `nav-down`, `workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
 `focus-monitor-left`, `focus-monitor-right`, `move-to-monitor-left`, `move-to-monitor-right`, and
 `create-output`, which adds a monitor when nested, for testing.
 

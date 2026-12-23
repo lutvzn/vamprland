@@ -1,0 +1,231 @@
+namespace vamprland.shell
+
+priv fn app(name: str) -> App {
+    App { id: name.clone(), name: name.clone(), exec: "run ${name}", terminal: false, icon: "", keys: [hash(name)] }
+}
+
+/// Windows 11 and 12 of Foot, with four apps of which Firefox is pinned, and the overview open.
+priv fn opened() -> (Shell, vamprland.core.State) needs { std.test.Asserts } {
+    let sh = Shell.new()
+    let s = vamprland.core.State.new()
+    sh.pinned = ["Firefox"]
+    let _ = run(mut sh, mut s, [.OutputAdded { id: 1, key: 1, x: 0, w: 1200, h: 808 }])
+    for id in [11u64, 12] {
+        let _ = run(mut sh, mut s, [
+            .WindowMapped { id, parent: 0 }, .WindowSized { id, w: 600, h: 800, min_w: 0, min_h: 0 },
+            .WindowApp { id, app: hash("foot") },
+        ])
+    }
+    let _ = run(mut sh, mut s, [.Pressed { action: .Overview }])
+    assert sh.stale
+    sh.set_apps([app("Calculator"), app("Files"), app("Firefox"), app("Foot")])
+    (sh, s)
+}
+
+priv fn run(mut sh: Shell, mut s: vamprland.core.State, events: Vec<vamprland.core.Event>) -> Vec<vamprland.core.Command> {
+    let out: Vec<vamprland.core.Command> = []
+    for e in events { step(mut sh, mut s, e, mut out) }
+    out
+}
+
+priv fn keys(mut sh: Shell, mut s: vamprland.core.State, syms: Vec<u32>) -> Vec<vamprland.core.Command> {
+    run(mut sh, mut s, [vamprland.core.Event.UiKey { sym, ch: if sym < 0x100 { sym } else { 0 } } for sym in syms])
+}
+
+const LEFT: u32 = 0xff51
+const UP: u32 = 0xff52
+const RIGHT: u32 = 0xff53
+const DOWN: u32 = 0xff54
+const ENTER: u32 = 0xff0d
+const ESCAPE: u32 = 0xff1b
+const BACKSPACE: u32 = 0xff08
+
+test "typing filters apps at once, and Enter starts the best match" {
+    let (sh, s) = opened()
+    let _ = keys(mut sh, mut s, [0x66, 0x69]) // fi
+    assert s.covered && [sh.apps[i].name.clone() for i in sh.shown].contains("Files") && sh.shown.len() == 2
+    let _ = keys(mut sh, mut s, [0x72])
+    assert sh.query == "fir" && sh.shown == [2]
+    let _ = keys(mut sh, mut s, [ENTER])
+    assert sh.launches.len() == 1 && sh.launches[0].name == "Firefox" && !s.overview
+}
+
+test "Backspace takes whole characters, and Escape goes back one step" {
+    let (sh, s) = opened()
+    let _ = run(mut sh, mut s, [.UiKey { sym: 0xe9, ch: 0xe9 }, .UiKey { sym: 0x61, ch: 0x61 }])
+    assert sh.query == "éa" && sh.shown.is_empty()
+    let _ = keys(mut sh, mut s, [ENTER, BACKSPACE])
+    assert sh.query == "é"
+    let _ = keys(mut sh, mut s, [BACKSPACE, BACKSPACE])
+    assert sh.query == "" && !s.covered
+    let _ = keys(mut sh, mut s, [0x61, ESCAPE])
+    assert sh.query == "" && s.overview
+    let _ = keys(mut sh, mut s, [ESCAPE])
+    assert !s.overview
+}
+
+test "the dash has pinned and running apps, and switches between windows" {
+    let (sh, s) = opened()
+    assert sh.dash(s) == [Entry { app: .Some(2), windows: [] }, Entry { app: .Some(3), windows: [11, 12] }]
+    assert s.focus == 12
+    let _ = keys(mut sh, mut s, [DOWN, RIGHT])
+    assert sh.pick == .Dash { at: 1 }
+    let _ = keys(mut sh, mut s, [ENTER])
+    assert s.focus == 11 && !s.overview && sh.launches.is_empty()
+    let _ = run(mut sh, mut s, [.Pressed { action: .Overview }])
+    let _ = keys(mut sh, mut s, [DOWN, ENTER])
+    assert sh.launches.len() == 1 && sh.launches[0].name == "Firefox"
+}
+
+test "windows of unknown apps are in the dash as well" {
+    let (sh, s) = opened()
+    let _ = run(mut sh, mut s, [
+        .WindowApp { id: 11, app: 77 }, .WindowApp { id: 12, app: 77 }, .WindowMapped { id: 13, parent: 0 },
+    ])
+    assert sh.dash(s).len() == 3 && sh.dash(s)[1] == Entry { app: .None, windows: [11, 12] }
+}
+
+test "a D-pad reaches every item" {
+    let (sh, s) = opened()
+    let _ = keys(mut sh, mut s, [LEFT])
+    assert s.focus == 11 && sh.pick == .Windows
+    // The last item of the dash opens the grid.
+    let _ = keys(mut sh, mut s, [DOWN, RIGHT, RIGHT, RIGHT, ENTER])
+    assert sh.grid && sh.shown.len() == 4 && sh.pick == .App { at: 0 }
+    let _ = keys(mut sh, mut s, [RIGHT, RIGHT, RIGHT, RIGHT])
+    assert sh.pick == .App { at: 3 }
+    let _ = keys(mut sh, mut s, [DOWN])
+    assert sh.pick == .Dash { at: 0 }
+    let _ = keys(mut sh, mut s, [UP, ENTER])
+    assert sh.launches[0].name == "Calculator"
+}
+
+test "the grid scrolls with the selection" {
+    let (sh, s) = opened()
+    sh.set_apps([app("App ${i}") for i in 0..100u64])
+    let _ = keys(mut sh, mut s, [DOWN, RIGHT, RIGHT, ENTER])
+    for _ in 0..30u64 {
+        let _ = keys(mut sh, mut s, [if sh.pick is .App { .. } { DOWN } else { RIGHT }])
+        if sh.pick is .App { at } {
+            assert sh.things(s, 0).any({ t => t.target == .App { at } && t.selected })
+        }
+    }
+    assert sh.top > 0
+}
+
+/// Clicks the middle of the first thing with this target.
+priv fn click(mut sh: Shell, mut s: vamprland.core.State, target: Target) needs { std.test.Asserts } {
+    let things = sh.things(s, 0)
+    let .Some(i) = things.find_index { t => t.target == target } else {
+        assert false
+        return
+    }
+    let r = things[i].rect
+    assert sh.hit(s, 0, r.x + r.w / 2, r.y + r.h / 2) == target
+    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + r.w / 2, y: r.y + r.h / 2 }])
+}
+
+test "clicks open windows, workspaces and apps, and targets are big enough" {
+    let (sh, s) = opened()
+    for t in sh.things(s, 0) { assert t.target is .Nothing | .Window { .. } | .Space { .. } | .Dash { .. } || t.rect.w >= 44 && t.rect.h >= 44 }
+    let shown = s.previews(0)
+    let r = shown[0].1
+    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + 5, y: r.y + 60 }])
+    assert s.focus == 11 && !s.overview
+    let _ = run(mut sh, mut s, [.Pressed { action: .Overview }])
+    // Dashboard button, then the first app.
+    click(mut sh, mut s, .Dash { at: 2 })
+    assert sh.grid
+    click(mut sh, mut s, .App { at: 1 })
+    assert sh.launches.len() == 1 && sh.launches[0].name == "Files" && !s.overview
+}
+
+test "the close button closes only its own window" {
+    let (sh, s) = opened()
+    let things = sh.things(s, 0)
+    let .Some(i) = things.find_index { t => t.target == .Close { id: 11 } } else { return }
+    let r = things[i].rect
+    assert run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + 22, y: r.y + 22 }]).contains(.Close { id: 11 })
+    assert s.overview
+}
+
+test "the next workspace shows below, and a click goes there" {
+    let (sh, s) = opened()
+    let b = s.monitors[0].space_box(1)
+    let stage = s.monitors[0].stage()
+    assert b.y < stage.y + stage.h
+    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: b.x + 9, y: b.y + 9 }])
+    assert s.monitors[0].active == 1 && s.overview
+}
+
+test "items come right before the frame is rendered" {
+    let (sh, s) = opened()
+    let out = run(mut sh, mut s, [.Frame { output: 1, time_ns: 5 }])
+    let n = out.len()
+    assert out[n - 1] == .Render { output: 1 } && out[n - 2] is .Items { .. }
+    let _ = run(mut sh, mut s, [.Pressed { action: .Overview }])
+    for c in run(mut sh, mut s, [.Frame { output: 1, time_ns: 9 }]) { if c is .Item { .. } { assert false } }
+}
+
+test "random input does not upset the overview" (seed: u64, mut random: std.Tape) {
+    let (sh, s) = opened()
+    let next: u64 = 20
+    for _ in 0..80u64 {
+        let event: vamprland.core.Event = match random.pick(12) {
+            0 | 1 | 2 | 3 => .UiKey { sym: [LEFT, UP, RIGHT, DOWN, ENTER, ESCAPE, BACKSPACE][random.pick(7)], ch: 0 },
+            4 => .UiKey { sym: 0, ch: 0x61 + random.pick(26).to_u32() },
+            5 | 6 => .UiClicked { output: 1 + random.pick(2), x: random.pick(1200).to_i32(), y: random.pick(808).to_i32() },
+            7 => .UiScrolled { output: 1, steps: if random.bool() { 1 } else { -1 } },
+            8 => .WindowMapped { id: next, parent: 0 },
+            9 => .WindowUnmapped { id: if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id } },
+            10 => if s.monitors.len() == 1 { .OutputAdded { id: 2, key: 2, x: 1200, w: 300, h: 200 } } else { .OutputRemoved { id: 2 } },
+            _ => .Pressed { action: [vamprland.input.Action.WorkspaceDown, .WorkspaceUp, .FocusMonitorRight, .FocusLeft][random.pick(4)] },
+        }
+        next += 1
+        let _ = run(mut sh, mut s, [event])
+        if !s.overview { let _ = run(mut sh, mut s, [.Pressed { action: .Overview }]) }
+        for mon in 0..s.monitors.len() {
+            let _ = sh.hit(s, mon, random.pick(1200).to_i32(), random.pick(808).to_i32())
+            for t in sh.things(s, mon) { assert t.rect.w > 0 && t.rect.h > 0 }
+        }
+        if sh.pick is .App { at } { assert sh.lists() && (at < sh.shown.len() || at == 0) }
+        if sh.pick is .Dash { at } { assert at <= sh.dash(s).len() }
+    }
+}
+
+test "desktop entries" {
+    let text = "[Desktop Entry]
+Type=Application
+Name=Files
+Name[pt]=Arquivos
+Name[pt_BR]=Pastas
+Exec=files --new %U --half 50%%
+Icon=org.files
+StartupWMClass=Org.Files
+[Desktop Action new]
+Name=New window
+Exec=wrong
+"
+    let .Some(a) = parse_entry("files", text, "pt_BR") else { return }
+    assert a.name == "Pastas" && a.exec == "files --new  --half 50%" && a.icon == "org.files"
+    assert a.keys == [hash("files"), hash("org.files")]
+    let .Some(b) = parse_entry("files", text, "pt_PT") else { return }
+    assert b.name == "Arquivos"
+    assert parse_entry("x", "[Desktop Entry]\nType=Application\nName=X\nExec=x\nNoDisplay=true", "").is_none()
+    assert parse_entry("x", "[Desktop Entry]\nType=Link\nName=X\nExec=x", "").is_none()
+}
+
+test "apps are found once, with their icons" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a/applications")?
+        std.sys.Fs.make_dir_all("/b/applications")?
+        std.sys.Fs.make_dir_all("/b/icons/hicolor/48x48/apps")?
+        std.sys.write_text("/a/applications/x.desktop", "[Desktop Entry]\nType=Application\nName=Zed\nExec=x\nIcon=one")?
+        std.sys.write_text("/b/applications/x.desktop", "[Desktop Entry]\nType=Application\nName=Other\nExec=x")?
+        std.sys.write_text("/b/applications/y.desktop", "[Desktop Entry]\nType=Application\nName=Abc\nExec=y")?
+        std.sys.write_text("/b/icons/hicolor/48x48/apps/one.png", "")?
+        let apps = scan(["/a", "/b", "/missing"], "")
+        assert [a.name.clone() for a in apps] == ["Abc", "Zed"]
+        assert apps[1].icon == "/b/icons/hicolor/48x48/apps/one.png"
+    }
+}

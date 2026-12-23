@@ -1,5 +1,6 @@
 // Reads game controllers through evdev and reports everything on them as buttons.
 #define _GNU_SOURCE
+#define WLR_USE_UNSTABLE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>

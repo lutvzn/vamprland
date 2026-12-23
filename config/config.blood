@@ -14,6 +14,8 @@ pub struct Config {
     /// The controller buttons that open the overview. Empty leaves controllers alone.
     pub gamepad: Vec<u32>,
     pub animation_ms: u64,
+    /// The IDs of apps that always show in the dash.
+    pub pinned: Vec<str>,
     /// From left to right.
     pub outputs: Vec<Output>,
     /// Changes to the default shortcuts.
@@ -23,7 +25,7 @@ pub struct Config {
 }
 
 pub fn Config.new() -> Config {
-    Config { terminal: "foot", gamepad: [], animation_ms: 250, outputs: [], keys: [], problems: [] }
+    Config { terminal: "foot", gamepad: [], animation_ms: 250, pinned: [], outputs: [], keys: [], problems: [] }
 }
 
 priv fn number(v: toml.Value) -> Option<f64> {
@@ -105,6 +107,10 @@ pub fn parse(text: str) -> Config {
             c.gamepad = buttons.clone()
         } else if e.key == "animation-ms" && e.value is .Int(x) && x >= 0 && x <= 10000 {
             c.animation_ms = x.to_u64()
+        } else if e.key == "pinned" && e.value is .Array(items) {
+            for item in items {
+                if item is .Str(id) { c.pinned.push(id.clone()) } else { c.problems.push("pinned: needs a list of app IDs") }
+            }
         } else if e.key == "output" && e.value is .Array(items) {
             read_outputs(items, mut c)
         } else if e.key == "keys" && e.value is .Table(keys) {

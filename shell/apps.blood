@@ -1,0 +1,150 @@
+/// Finds the installed apps by their desktop entries.
+namespace vamprland.shell
+
+@derive(Eq, Show)
+pub struct App {
+    pub id: str,
+    pub name: str,
+    /// A shell command.
+    pub exec: str,
+    pub terminal: bool,
+    /// A theme name or a path, and then the path of an image, or empty.
+    pub icon: str,
+    /// Hashes of the app IDs that its windows may have.
+    pub keys: Vec<u64>,
+}
+
+/// The same as in C, where it hashes app IDs: FNV-1a that ignores ASCII case.
+@overflow(wrap)
+pub fn hash(text: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let low = if b >= 65 && b <= 90 { b + 32 } else { b }
+        h = (h ^ low.to_u64()) * 0x100000001b3
+    }
+    h
+}
+
+priv fn part(text: str, from: u64, to: u64) -> str {
+    let v: view str = text[from..to]
+    v.clone()
+}
+
+/// Drops the field codes, such as %U, because there are never files to open.
+priv fn command(exec: str) -> str {
+    let out = ""
+    let parts = exec.split("%")
+    out.push(parts[0])
+    let i: u64 = 1
+    while i < parts.len() {
+        if parts[i].is_empty() && i + 1 < parts.len() {
+            out.push("%")
+            i += 1
+            out.push(parts[i])
+        } else if parts[i].len() > 0 {
+            // A field code is one ASCII letter.
+            let rest: view str = parts[i][1..parts[i].len()]
+            out.push(rest)
+        }
+        i += 1
+    }
+    out.trim()
+}
+
+/// Reads a desktop entry. None if it is not an app, or not meant to be seen.
+pub fn parse_entry(id: str, text: str, lang: str) -> Option<App> {
+    let app = App { id: id.clone(), name: "", exec: "", terminal: false, icon: "", keys: [hash(id)] }
+    let short = lang.split("_")[0].clone()
+    // How well the name fits the language: 1 for none, 2 for "pt", 3 for "pt_BR".
+    let fit: u64 = 0
+    let inside = false
+    let is_app = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            inside = line == "[Desktop Entry]"
+            continue
+        }
+        if !inside || line.is_empty() || line.starts_with("#") { continue }
+        let at = try { line.find("=")? } catch { std.NotFound => continue }
+        let key = part(line, 0, at).trim()
+        let value = part(line, at + 1, line.len()).trim()
+        let name_fit: u64 = if key == "Name" { 1 }
+            else if !short.is_empty() && key == "Name[${short}]" { 2 }
+            else if !lang.is_empty() && key == "Name[${lang}]" { 3 }
+            else { 0 }
+        if name_fit > fit {
+            fit = name_fit
+            app.name = value.clone()
+        }
+        match key {
+            "Type" => { is_app = value == "Application" }
+            "Exec" => { app.exec = command(value) }
+            "Icon" => { app.icon = value.clone() }
+            "Terminal" => { app.terminal = value == "true" }
+            "StartupWMClass" => { app.keys.push(hash(value)) }
+            "NoDisplay" | "Hidden" => { if value == "true" { return .None } }
+            "OnlyShowIn" => return .None,
+            _ => {}
+        }
+    }
+    if !is_app || app.name.is_empty() || app.exec.is_empty() { return .None }
+    .Some(app)
+}
+
+/// shortcut: looks in these themes only, until someone misses the icons of the theme that they chose.
+priv fn find_icon(name: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    if name.is_empty() || name.starts_with("/") { return name.clone() }
+    for dir in dirs {
+        for theme in ["hicolor", "Adwaita"] {
+            for size in ["scalable", "256x256", "128x128", "512x512", "96x96", "64x64", "48x48", "32x32"] {
+                let base = "${dir}/icons/${theme}/${size}/apps"
+                if !(std.sys.Fs.exists(base) ?? false) { continue }
+                for ext in ["svg", "png"] {
+                    let path = "${base}/${name}.${ext}"
+                    if std.sys.Fs.exists(path) ?? false { return path }
+                }
+            }
+        }
+        for ext in ["png", "svg"] {
+            let path = "${dir}/pixmaps/${name}.${ext}"
+            if std.sys.Fs.exists(path) ?? false { return path }
+        }
+    }
+    ""
+}
+
+/// The file names of all entries, by which to tell that something was installed or removed.
+pub fn entry_names(dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for dir in dirs {
+        let files = try { std.sys.Fs.list("${dir}/applications")? } catch { std.sys.IoError { .. } => continue }
+        for f in files { out.push("${dir}/${f.name}") }
+    }
+    out
+}
+
+/// All apps in alphabetical order. An entry hides those with the same ID in later directories.
+pub fn scan(dirs: Vec<str>, lang: str) -> Vec<App> needs { std.sys.Fs } {
+    let seen: Vec<str> = []
+    let out: Vec<App> = []
+    for dir in dirs {
+        let files = try { std.sys.Fs.list("${dir}/applications")? } catch { std.sys.IoError { .. } => continue }
+        for f in files {
+            if !f.name.ends_with(".desktop") { continue }
+            let id = part(f.name, 0, f.name.len() - 8)
+            if seen.contains(id) { continue }
+            seen.push(id.clone())
+            let text = try { std.sys.Fs.read_text("${dir}/applications/${f.name}")? } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => continue
+            }
+            if parse_entry(id, text, lang) is .Some(app) {
+                let icon = find_icon(app.icon, dirs)
+                out.push(App { icon, ..app.clone() })
+            }
+        }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}

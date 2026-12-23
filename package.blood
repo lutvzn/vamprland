@@ -6,6 +6,7 @@ Package {
         Dep { name: "vamprland.config", source: .Path { path: "config" } }
         Dep { name: "vamprland.core", source: .Path { path: "core" } }
         Dep { name: "vamprland.input", source: .Path { path: "input" } }
+        Dep { name: "vamprland.shell", source: .Path { path: "shell" } }
         Dep { name: "vamprland.shim", source: .Path { path: "shim" }, allow_ffi: true }
     ]
 }

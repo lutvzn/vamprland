@@ -57,10 +57,14 @@ pub fn Pads.button(mut p: Pads, pad: u64, code: u32, down: bool, overview: bool)
     if !overview { return .None }
     let action: Action = match code {
         SOUTH => .OpenSelection,
-        LEFT | TL => .FocusLeft,
-        RIGHT | TR => .FocusRight,
-        UP | TL2 => .WorkspaceUp,
-        DOWN | TR2 => .WorkspaceDown,
+        LEFT => .NavLeft,
+        RIGHT => .NavRight,
+        UP => .NavUp,
+        DOWN => .NavDown,
+        TL => .FocusLeft,
+        TR => .FocusRight,
+        TL2 => .WorkspaceUp,
+        TR2 => .WorkspaceDown,
         _ => return .None,
     }
     // If something else opened the overview, the first controller to navigate takes it over.

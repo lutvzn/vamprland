@@ -1,0 +1,472 @@
+/// The overview: a search field, a dash and an app grid around the previews that core places. Pure, like core.
+namespace vamprland.shell
+
+/// Texts that are not known by their hash.
+pub const QUERY: u64 = 1
+pub const HINT: u64 = 2
+
+const CELL: i32 = 128
+/// Nothing is smaller than this, so that fingers can hit it.
+const TOUCH: i32 = 44
+const ICON: i32 = 64
+
+@derive(Copy, Eq, Show)
+pub enum Pick {
+    /// The focused window.
+    Windows,
+    /// One past the last entry is the button for the grid.
+    Dash { at: u64 },
+    App { at: u64 },
+}
+
+pub struct Shell {
+    pub apps: Vec<App>,
+    pub pinned: Vec<str>,
+    pub query: str,
+    /// Shows every app, also without a query.
+    pub grid: bool,
+    pub pick: Pick,
+    /// The first row of the grid that is visible.
+    pub top: u64,
+    /// The apps that match, best first, as indices.
+    pub shown: Vec<u64>,
+    /// Set when it opens: the list of apps may be old.
+    pub stale: bool,
+    pub launches: Vec<App>,
+}
+
+pub fn Shell.new() -> Shell {
+    Shell {
+        apps: [], pinned: [], query: "", grid: false, pick: .Windows, top: 0, shown: [], stale: false, launches: [],
+    }
+}
+
+/// One app in the dash.
+@derive(Eq, Show)
+pub struct Entry { pub app: Option<u64>, pub windows: Vec<u64> }
+
+@derive(Copy, Eq, Show)
+pub enum Target { Nothing, Window { id: u64 }, Close { id: u64 }, Space { at: u64 }, Dash { at: u64 }, App { at: u64 } }
+
+@derive(Copy, Eq, Show)
+pub struct Thing {
+    pub rect: vamprland.core.Rect,
+    pub style: vamprland.core.Style,
+    pub text: u64,
+    pub icon: u64,
+    pub window: u64,
+    pub selected: bool,
+    pub target: Target,
+}
+
+// --- What there is to see
+
+/// The pinned apps, then others that have windows.
+pub fn Shell.dash(sh: Shell, s: vamprland.core.State) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for id in sh.pinned {
+        if sh.apps.find_index({ a => a.id == id }) is .Some(i) { out.push(Entry { app: .Some(i), windows: [] }) }
+    }
+    for w in s.windows {
+        if w.parent != 0 { continue }
+        let app: Option<u64> = if w.app == 0 { .None } else { sh.apps.find_index { a => a.keys.contains(w.app) } }
+        let found: Option<u64> = .None
+        for i in 0..out.len() {
+            let same = if app.is_some() {
+                out[i].app == app
+            } else {
+                w.app != 0 && out[i].app.is_none() && s.windows.any({ o => o.id == out[i].windows[0] && o.app == w.app })
+            }
+            if same { found = .Some(i) }
+        }
+        if found is .Some(i) { out[i].windows.push(w.id) } else { out.push(Entry { app, windows: [w.id] }) }
+    }
+    out
+}
+
+/// Whether apps take the place of the previews.
+pub fn Shell.lists(sh: Shell) -> bool { sh.grid || !sh.query.is_empty() }
+
+priv fn columns(stage: vamprland.core.Rect) -> u64 { std.num.max(1i32, (stage.w - 48) / CELL).to_u64() }
+
+priv fn thing(x: i32, y: i32, w: i32, h: i32, style: vamprland.core.Style, target: Target) -> Thing {
+    let rect = vamprland.core.Rect { x, y, w, h }
+    Thing { rect, style, text: 0, icon: 0, window: 0, selected: false, target }
+}
+
+/// Whether a style goes below the previews.
+priv fn below(style: vamprland.core.Style) -> bool { style is .Floor | .Space | .Frame }
+
+/// Everything on a monitor from back to front, except for the previews.
+pub fn Shell.things(sh: Shell, s: vamprland.core.State, mon: u64) -> Vec<Thing> {
+    let m = s.monitors[mon].clone()
+    let stage = m.stage()
+    let current = mon == s.current
+    let lists = current && sh.lists()
+    let previews = s.previews(mon)
+    let out: Vec<Thing> = [thing(0, 0, m.w, m.h, .Floor, .Nothing)]
+    if !lists {
+        for i in 0..m.spaces.len() {
+            let b = m.space_box(i)
+            if b.y + b.h <= stage.y || b.y >= stage.y + stage.h { continue }
+            out.push(thing(b.x, b.y, b.w, b.h, .Space, .Space { at: i }))
+        }
+        for p in previews {
+            let r = p.1
+            if current && p.0 == s.focus {
+                let frame = thing(r.x - 4, r.y - 4, r.w + 8, r.h + 8, .Frame, .Window { id: p.0 })
+                out.push(Thing { selected: sh.pick == .Windows, ..frame })
+            }
+        }
+        for p in previews {
+            let r = p.1
+            if !(s.spot(s.root(p.0)) is .Some(at) && at.space == m.active) { continue }
+            out.push(Thing { window: p.0, ..thing(r.x, r.y + r.h + 4, r.w, vamprland.core.TITLE_H, .Title, .Window { id: p.0 }) })
+            if r.w >= 2 * TOUCH { out.push(thing(r.x + r.w - TOUCH, r.y, TOUCH, TOUCH, .Close, .Close { id: p.0 })) }
+        }
+    }
+    if lists {
+        let cols = columns(stage)
+        let left = stage.x + (stage.w - cols.to_i32() * CELL) / 2
+        for i in sh.top * cols..sh.shown.len() {
+            let y = stage.y + ((i / cols - sh.top).to_i32()) * CELL
+            if y + CELL > stage.y + std.num.max(CELL, stage.h) { break }
+            let app = sh.apps[sh.shown[i]].clone()
+            let cell = thing(left + (i % cols).to_i32() * CELL, y, CELL, CELL, .App, .App { at: i })
+            out.push(Thing { text: hash(app.name), icon: hash(app.icon), selected: sh.pick == .App { at: i }, ..cell })
+        }
+    }
+    // These hide what sticks out of the stage.
+    let end = stage.y + stage.h
+    out.push(thing(0, 0, m.w, stage.y, .Band, .Nothing))
+    out.push(thing(0, end, m.w, std.num.max(1i32, m.h - end), .Band, .Nothing))
+    if !current { return out }
+    let search_w = std.num.min(480i32, stage.w - 32)
+    let text = if sh.query.is_empty() { HINT } else { QUERY }
+    let search = thing(stage.x + (stage.w - search_w) / 2, m.area.y + 16, search_w, 48, .Search, .Nothing)
+    out.push(Thing { text, selected: !sh.query.is_empty(), ..search })
+
+    let entries = sh.dash(s)
+    let count = entries.len().to_i32() + 1
+    // Too many apps get narrower rather than out of reach.
+    let step = std.num.min(ICON + 8, std.num.max(1i32, (stage.w - 32) / count))
+    let width = step * count
+    let x = stage.x + (stage.w - width) / 2
+    let y = end + 12
+    out.push(thing(x - 8, y, width + 16, ICON + 16, .Panel, .Nothing))
+    for i in 0..entries.len() {
+        let e = entries[i].clone()
+        let icon = thing(x + step * i.to_i32() + (step - std.num.min(ICON, step)) / 2, y + 8, std.num.min(ICON, step), ICON, .Icon, .Dash { at: i })
+        let selected = sh.pick == .Dash { at: i }
+        if e.app is .Some(a) {
+            out.push(Thing { text: hash(sh.apps[a].name), icon: hash(sh.apps[a].icon), selected, ..icon })
+        } else {
+            out.push(Thing { window: e.windows[0], selected, ..icon })
+        }
+        if !e.windows.is_empty() { out.push(thing(icon.rect.x + icon.rect.w / 2 - 3, y + ICON + 6, 6, 6, .Dot, .Dash { at: i })) }
+    }
+    let last = entries.len()
+    let button = thing(x + step * last.to_i32() + (step - std.num.min(ICON, step)) / 2, y + 8, std.num.min(ICON, step), ICON, .Grid, .Dash { at: last })
+    out.push(Thing { selected: sh.pick == .Dash { at: last }, ..button })
+    out
+}
+
+/// What a click or tap lands on.
+pub fn Shell.hit(sh: Shell, s: vamprland.core.State, mon: u64, x: i32, y: i32) -> Target {
+    let things = sh.things(s, mon)
+    let i = things.len()
+    while i > 0 {
+        i -= 1
+        let r = things[i].rect
+        if below(things[i].style) { break }
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return things[i].target }
+    }
+    for p in s.previews(mon) {
+        let r = p.1
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Window { id: p.0 } }
+    }
+    for j in 0..=i {
+        let r = things[i - j].rect
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return things[i - j].target }
+    }
+    .Nothing
+}
+
+// --- What happens
+
+/// Text and images that C needs to know before it draws.
+pub fn Shell.texts(sh: Shell) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in sh.apps {
+        out.push(a.name.clone())
+        if !a.icon.is_empty() { out.push(a.icon.clone()) }
+    }
+    out
+}
+
+pub fn Shell.set_apps(mut sh: Shell, move apps: Vec<App>) {
+    sh.apps = move apps
+    sh.stale = false
+    sh.search()
+}
+
+priv fn Shell.search(mut sh: Shell) {
+    sh.top = 0
+    if sh.query.is_empty() {
+        sh.shown = [i for i in 0..sh.apps.len()]
+        return
+    }
+    let names = [a.name.clone() for a in sh.apps]
+    let m = fuzzy.Matcher.new(.Insensitive)
+    sh.shown = [r.index for r in m.rank_lines(sh.query, names, 0, .Fuzzy)]
+}
+
+/// After the query changed.
+priv fn Shell.typed(mut sh: Shell) {
+    sh.search()
+    sh.pick = if sh.lists() { .App { at: 0 } } else { .Windows }
+}
+
+priv fn Shell.reset(mut sh: Shell) {
+    sh.query = ""
+    sh.grid = false
+    sh.typed()
+}
+
+priv fn Shell.launch(mut sh: Shell, mut s: vamprland.core.State, app: u64, mut out: Vec<vamprland.core.Command>) {
+    sh.launches.push(sh.apps[app].clone())
+    vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out)
+}
+
+priv fn Shell.open(mut sh: Shell, mut s: vamprland.core.State, target: Target, mut out: Vec<vamprland.core.Command>) {
+    match target {
+        .Nothing => {}
+        .Window { id } => vamprland.core.step(mut s, .WindowClicked { id }, mut out)
+        .Close { id } => out.push(.Close { id })
+        .Space { at } => {
+            // The one in the middle opens, others move there first.
+            if s.monitors[s.current].active == at {
+                vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out)
+            } else {
+                s.monitors[s.current].active = at
+                sh.pick = .Windows
+                vamprland.core.step(mut s, .OutputClicked { id: s.monitors[s.current].id }, mut out)
+            }
+        }
+        .App { at } => { if at < sh.shown.len() { sh.launch(mut s, sh.shown[at], mut out) } }
+        .Dash { at } => {
+            let entries = sh.dash(s)
+            if at >= entries.len() {
+                let on = !sh.lists()
+                sh.reset()
+                sh.grid = on
+                sh.typed()
+                return
+            }
+            let windows = entries[at].windows.clone()
+            if windows.is_empty() {
+                if entries[at].app is .Some(app) { sh.launch(mut s, app, mut out) }
+                return
+            }
+            // The newest, or the next one if one of them already has the focus.
+            let next = match windows.find_index({ w => w == s.focus }) {
+                .Some(i) => (i + 1) % windows.len(),
+                .None => windows.len() - 1,
+            }
+            vamprland.core.step(mut s, .WindowClicked { id: windows[next] }, mut out)
+        }
+    }
+}
+
+priv fn Shell.nav(mut sh: Shell, mut s: vamprland.core.State, action: vamprland.input.Action, mut out: Vec<vamprland.core.Command>) {
+    let last = sh.dash(s).len()
+    let stage = s.monitors[s.current].stage()
+    let cols = columns(stage)
+    if action == .OpenSelection {
+        let target: Target = match sh.pick {
+            .Windows => {
+                vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out)
+                return
+            }
+            .Dash { at } => .Dash { at },
+            .App { at } => .App { at },
+        }
+        sh.open(mut s, target, mut out)
+        return
+    }
+    match sh.pick {
+        .Windows => {
+            let m = s.monitors[s.current].clone()
+            let ws = m.spaces[m.active].clone()
+            let more = !ws.columns.is_empty() && ws.columns[ws.col].row + 1 < ws.columns[ws.col].windows.len()
+            let move_to: Option<vamprland.input.Action> = match action {
+                .NavLeft => .Some(.FocusLeft),
+                .NavRight => .Some(.FocusRight),
+                .NavUp => .Some(.FocusUp),
+                _ => if more { .Some(.FocusDown) } else { .None },
+            }
+            if move_to is .Some(a) {
+                vamprland.core.step(mut s, .Pressed { action: a }, mut out)
+            } else {
+                sh.pick = .Dash { at: 0 }
+            }
+        }
+        .Dash { at } => {
+            if action == .NavLeft && at > 0 { sh.pick = .Dash { at: at - 1 } }
+            if action == .NavRight && at < last { sh.pick = .Dash { at: at + 1 } }
+            if action == .NavUp { sh.pick = if !sh.lists() { .Windows } else { .App { at: sh.top * cols } } }
+        }
+        .App { at } => {
+            let n = sh.shown.len()
+            if action == .NavLeft && at > 0 { sh.pick = .App { at: at - 1 } }
+            if action == .NavRight && at + 1 < n { sh.pick = .App { at: at + 1 } }
+            if action == .NavUp && at >= cols { sh.pick = .App { at: at - cols } }
+            if action == .NavDown {
+                sh.pick = if at + cols < n { .App { at: at + cols } }
+                    else if n > 0 && at / cols < (n - 1) / cols { .App { at: n - 1 } }
+                    else { .Dash { at: 0 } }
+            }
+        }
+    }
+}
+
+/// UTF-8 of one character.
+priv fn encode(ch: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    if ch < 0x80 {
+        b.push_byte(ch.to_u8())
+    } else if ch < 0x800 {
+        b.push_byte((0xc0 + ch / 64).to_u8())
+        b.push_byte((0x80 + ch % 64).to_u8())
+    } else if ch < 0x10000 {
+        b.push_byte((0xe0 + ch / 4096).to_u8())
+        b.push_byte((0x80 + ch / 64 % 64).to_u8())
+        b.push_byte((0x80 + ch % 64).to_u8())
+    } else {
+        b.push_byte((0xf0 + ch / 262144).to_u8())
+        b.push_byte((0x80 + ch / 4096 % 64).to_u8())
+        b.push_byte((0x80 + ch / 64 % 64).to_u8())
+        b.push_byte((0x80 + ch % 64).to_u8())
+    }
+    b.to_str() ?? ""
+}
+
+priv fn Shell.key(mut sh: Shell, mut s: vamprland.core.State, sym: u32, ch: u32, mut out: Vec<vamprland.core.Command>) {
+    let nav: Option<vamprland.input.Action> = match sym {
+        0xff51 => .Some(.NavLeft),
+        0xff52 => .Some(.NavUp),
+        0xff53 => .Some(.NavRight),
+        0xff54 => .Some(.NavDown),
+        0xff0d | 0xff8d => .Some(.OpenSelection),
+        _ => .None,
+    }
+    if nav is .Some(a) {
+        sh.nav(mut s, a, mut out)
+    } else if sym == 0xff1b { // Escape goes back one step.
+        if sh.lists() { sh.reset() } else { vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out) }
+    } else if sym == 0xff08 { // Backspace
+        if sh.query.is_empty() { return }
+        let end = sh.query.floor_char_boundary(sh.query.len() - 1)
+        sh.query = part(sh.query, 0, end)
+        sh.typed()
+    } else if ch >= 32 && ch != 127 && ch < 0x110000 && sh.query.len() < 100 {
+        sh.query.push(encode(ch))
+        sh.typed()
+    }
+}
+
+/// Keeps the selection on something that exists, and in view.
+priv fn Shell.settle(mut sh: Shell, s: vamprland.core.State) {
+    let stage = s.monitors[s.current].stage()
+    let cols = columns(stage)
+    let rows = std.num.max(1i32, stage.h / CELL).to_u64()
+    match sh.pick {
+        .Windows => {}
+        .Dash { at } => { sh.pick = .Dash { at: std.num.min(at, sh.dash(s).len()) } }
+        .App { at } => {
+            if !sh.lists() {
+                sh.pick = .Windows
+                return
+            }
+            let i = if sh.shown.is_empty() { 0 } else { std.num.min(at, sh.shown.len() - 1) }
+            sh.pick = .App { at: i }
+            if i / cols < sh.top { sh.top = i / cols }
+            if i / cols >= sh.top + rows { sh.top = i / cols - rows + 1 }
+        }
+    }
+}
+
+priv fn Shell.scroll(mut sh: Shell, mut s: vamprland.core.State, steps: i32, mut out: Vec<vamprland.core.Command>) {
+    if !sh.lists() {
+        let action: vamprland.input.Action = if steps < 0 { .WorkspaceUp } else { .WorkspaceDown }
+        vamprland.core.step(mut s, .Pressed { action }, mut out)
+        return
+    }
+    let cols = columns(s.monitors[s.current].stage())
+    let at = if sh.pick is .App { at } { at } else { sh.top * cols }
+    let n = sh.shown.len()
+    if steps < 0 && at >= cols { sh.pick = .App { at: at - cols } }
+    if steps > 0 && at + cols < n { sh.pick = .App { at: at + cols } }
+}
+
+/// Like the `step` of core, which it wraps: the overview gets its input first.
+pub fn step(mut sh: Shell, mut s: vamprland.core.State, event: vamprland.core.Event, mut out: Vec<vamprland.core.Command>) {
+    let was = s.overview
+    if was && event is .UiKey { sym, ch } {
+        sh.key(mut s, sym, ch, mut out)
+    } else if was && event is .UiClicked { output, x, y } {
+        if s.monitors.find_index({ m => m.id == output }) is .Some(mon) {
+            let target = sh.hit(s, mon, x, y)
+            if mon != s.current {
+                sh.reset()
+                s.covered = false
+                vamprland.core.step(mut s, .OutputClicked { id: output }, mut out)
+            }
+            sh.open(mut s, target, mut out)
+        }
+    } else if was && event is .UiScrolled { steps, .. } {
+        sh.scroll(mut s, steps, mut out)
+    } else {
+        vamprland.core.step(mut s, event, mut out)
+    }
+    if s.asked is .Some(action) {
+        s.asked = .None
+        sh.nav(mut s, action, mut out)
+    }
+    if !s.overview {
+        s.covered = false
+        return
+    }
+    if !was {
+        sh.reset()
+        sh.stale = true
+    }
+    // These act on windows, so show them.
+    if event is .Pressed(.FocusLeft) | .Pressed(.FocusRight) { sh.reset() }
+    sh.settle(s)
+    s.covered = sh.lists()
+    if event is .Frame { output, .. } {
+        // Core has just asked to render, so slip in before that.
+        let render = out.pop() ?? .Render { output }
+        if s.monitors.find_index({ m => m.id == output }) is .Some(mon) { sh.draw(s, mon, mut out) }
+        out.push(render)
+    } else {
+        for m in s.monitors { if m.id != 0 { out.push(.Schedule { output: m.id }) } }
+    }
+}
+
+priv fn Shell.draw(sh: Shell, s: vamprland.core.State, mon: u64, mut out: Vec<vamprland.core.Command>) {
+    let output = s.monitors[mon].id
+    let low: u32 = 0
+    let high: u32 = 0
+    for t in sh.things(s, mon) {
+        let slot = if below(t.style) { low } else { high }
+        if below(t.style) { low += 1 } else { high += 1 }
+        let r = t.rect
+        out.push(.Item {
+            output, slot, style: t.style, selected: t.selected, x: r.x, y: r.y, w: r.w, h: r.h,
+            text: t.text, icon: t.icon, window: t.window,
+        })
+    }
+    out.push(.Items { output, below: low, above: high })
+}

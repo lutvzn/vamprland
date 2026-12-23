@@ -17,7 +17,7 @@ test "only the opener works while the overview is closed" {
     let p = guide()
     assert tap(mut p, 1, SOUTH, false).is_none() && tap(mut p, 1, LEFT, false).is_none() && p.owner == 0
     assert tap(mut p, 1, GUIDE, false) == .Some(.Overview) && p.owner == 1
-    assert tap(mut p, 1, LEFT, true) == .Some(.FocusLeft)
+    assert tap(mut p, 1, LEFT, true) == .Some(.NavLeft)
     assert tap(mut p, 1, GUIDE, true) == .Some(.Overview) && p.owner == 0
 }
 
@@ -26,7 +26,7 @@ test "the controller that opens the overview keeps it" {
     let _ = tap(mut p, 1, GUIDE, false)
     assert tap(mut p, 2, LEFT, true).is_none() && tap(mut p, 2, GUIDE, true).is_none()
     p.unplug(1)
-    assert tap(mut p, 2, LEFT, true) == .Some(.FocusLeft) && p.owner == 2
+    assert tap(mut p, 2, LEFT, true) == .Some(.NavLeft) && p.owner == 2
 }
 
 test "the first controller to navigate takes an overview that something else opened" {

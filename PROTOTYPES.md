@@ -4,7 +4,7 @@ Measured in December 2026 with wlroots 0.20.2. [PLAN.md](PLAN.md) has the questi
 
 | Question | Decision | Still open |
 |---|---|---|
-| Previews | Live, scaled copies of every surface | Slow with many busy windows; fix in step 4 |
+| Previews | Live, scaled copies of every surface | Nothing; the pauses with busy windows are gone since step 4 |
 | Controllers | Take over only when asked to (`gamepad` in the configuration) | Steam Input, real controllers, real games |
 | Standalone session | Works in a virtual machine and on an Intel + NVIDIA laptop | External monitors |
 
@@ -37,10 +37,22 @@ that the other 18 terminals print 10 times a second.
 | NVIDIA | 20, 18 busy | open | 8.3 / **85 ms** | not available |
 
 The compositor's own work per frame stayed under 3 ms, so the pauses with busy windows come from
-elsewhere. The likely cause, not confirmed: the copy holds on to a client's shared-memory buffer, so
-wlroots uploads the whole window on every update instead of the changed part. Step 4 should limit how
-often previews that are not selected update, or use snapshots for them. A headless output has no real
-vertical sync, so measure again on a display.
+elsewhere: all the uploads of new window contents came at once.
+
+Since step 4, only the selected window draws with every frame. The others get a turn ten times a second,
+at most two per frame. With 19 terminals, 18 of them printing 10 times a second and one 60 times, for 4
+seconds each:
+
+| GPU | Overview | Time between frames, median / 99% / longest |
+|---|---|---|
+| Intel | closed | 8.4 / 14.6 / 18.2 ms |
+| Intel | open, all updates at once | 8.4 / 44.4 / 49.3 ms |
+| Intel | open, in turns | 8.6 / 14.5 / 18.2 ms |
+| NVIDIA | closed | 8.5 / 18.6 / 22.7 ms |
+| NVIDIA | open, all updates at once | 8.4 / 59.0 / 105.3 ms |
+| NVIDIA | open, in turns | 9.3 / 19.2 / 21.3 ms |
+
+A headless output has no real vertical sync, so measure again on a display.
 
 ## Controllers
 

@@ -11,6 +11,8 @@ pub extern service Shim {
     /// Waits for events and copies them into `out`. Returns how many, or a negative number once broken.
     fn dispatch(mut out: [vamprland.core.Event]) -> i64 = "vl_dispatch"
     fn submit(commands: [vamprland.core.Command]) -> () = "vl_submit"
+    /// Gives the overview a text or the path of an image, by which items can refer to it.
+    fn text(id: u64, value: std.ffi.CStr) -> () = "vl_text"
     /// Starts reporting game controllers; false if it cannot.
     fn watch_gamepads() -> bool = "vl_watch_gamepads"
     /// Runs a shell command as a client.

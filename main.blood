@@ -34,12 +34,31 @@ priv fn bindings(keys: Vec<vamprland.config.Key>) -> Vec<vamprland.input.Binding
     out
 }
 
+/// Where desktop entries and icons are.
+priv fn data_dirs() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("XDG_DATA_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/share"
+    let rest = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    let out = [home]
+    for dir in (if rest.is_empty() { "/usr/local/share:/usr/share" } else { rest }).split(":") {
+        if !dir.is_empty() && !out.contains(dir) { out.push(dir.clone()) }
+    }
+    out
+}
+
+priv fn load_apps(mut shell: vamprland.shell.Shell, dirs: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.mem.Arena, vamprland.shim.Shim } {
+    let lang = (std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_MESSAGES") ?? std.sys.Env.var("LANG") ?? "").split(".")[0].clone()
+    shell.set_apps(vamprland.shell.scan(dirs, lang))
+    for t in shell.texts() { vamprland.shim.Shim.text(vamprland.shell.hash(t), std.ffi.CStr.from_str(t) ?? c"") }
+}
+
 /// Usage: vamprland [COMMAND], where COMMAND is what startup and the terminal shortcut run.
 pub fn main() -> u8 {
     provide { std.sys.Host, vamprland.shim.Shim, std.mem.Arena } {
         let config = load_config()
         let args = std.os.args()
-        let terminal = std.ffi.CStr.from_str(if args.len() > 0 { args[0].clone() } else { config.terminal.clone() }) ?? c"foot"
+        let terminal_command = if args.len() > 0 { args[0].clone() } else { config.terminal.clone() }
+        let terminal = std.ffi.CStr.from_str(terminal_command) ?? c"foot"
         defer vamprland.shim.Shim.close()
         for o in config.outputs { vamprland.shim.Shim.configure_output(std.ffi.CStr.from_str(o.name) ?? c"", o.scale) }
         if !vamprland.shim.Shim.open(bindings(config.keys)) { return 1 }
@@ -51,6 +70,14 @@ pub fn main() -> u8 {
         if !config.gamepad.is_empty() && !vamprland.shim.Shim.watch_gamepads() {
             std.sys.Stdio.eprintln("Cannot watch for controllers")
         }
+        let shell = vamprland.shell.Shell.new()
+        shell.pinned = config.pinned.clone()
+        vamprland.shim.Shim.text(vamprland.shell.HINT, c"Type to search")
+        let dirs = data_dirs()
+        let known = vamprland.shell.entry_names(dirs)
+        load_apps(mut shell, dirs)
+        let query = ""
+
         let events: [vamprland.core.Event; 64] = [.Quit; 64]
         let commands: Vec<vamprland.core.Command> = []
         while state.running {
@@ -58,8 +85,26 @@ pub fn main() -> u8 {
             if n < 0 { return 1 }
             for i in 0..n.to_u64() {
                 if events[i] is .Pressed(.Terminal) { vamprland.shim.Shim.spawn(terminal) }
-                vamprland.core.step(mut state, events[i], mut commands)
+                vamprland.shell.step(mut shell, mut state, events[i], mut commands)
             }
+            if shell.stale {
+                shell.stale = false
+                let names = vamprland.shell.entry_names(dirs)
+                // shortcut: reads all entries again, which takes a moment, but only after a change.
+                if names != known {
+                    known = names
+                    load_apps(mut shell, dirs)
+                }
+            }
+            if shell.query != query {
+                query = shell.query.clone()
+                vamprland.shim.Shim.text(vamprland.shell.QUERY, std.ffi.CStr.from_str(query) ?? c"")
+            }
+            for app in shell.launches {
+                let command = if app.terminal { "${config.terminal} -e ${app.exec}" } else { app.exec.clone() }
+                vamprland.shim.Shim.spawn(std.ffi.CStr.from_str(command) ?? c"true")
+            }
+            shell.launches.clear()
             vamprland.shim.Shim.submit(commands)
             commands.clear()
         }

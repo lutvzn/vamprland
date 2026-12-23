@@ -20,8 +20,13 @@ pub enum Action {
     CycleWidth,
     Fullscreen,
     Overview,
-    /// Leaves the overview for the selected window.
+    /// Opens what is selected in the overview.
     OpenSelection,
+    /// Move the selection in the overview.
+    NavLeft,
+    NavRight,
+    NavUp,
+    NavDown,
     WorkspaceUp,
     WorkspaceDown,
     /// Takes the whole column along.
@@ -90,6 +95,10 @@ pub fn action(name: str) -> Option<Action> {
         "fullscreen" => .Fullscreen,
         "overview" => .Overview,
         "open-selection" => .OpenSelection,
+        "nav-left" => .NavLeft,
+        "nav-right" => .NavRight,
+        "nav-up" => .NavUp,
+        "nav-down" => .NavDown,
         "workspace-up" => .WorkspaceUp,
         "workspace-down" => .WorkspaceDown,
         "move-to-workspace-up" => .MoveToWorkspaceUp,

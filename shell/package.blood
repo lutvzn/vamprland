@@ -1,0 +1,8 @@
+Package {
+    name: "vamprland.shell"
+    deps: [
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "vamprland.core", source: .Path { path: "../core" } }
+        Dep { name: "vamprland.input", source: .Path { path: "../input" } }
+    ]
+}

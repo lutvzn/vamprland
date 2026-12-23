@@ -127,7 +127,7 @@ real session separately. Keep niri as the daily session until step 8 passes.
 | 1.5. Prototypes (done, except as noted above) | Previews, controller capture, real hardware | Record the results and choose supported approaches using the checks below |
 | 2. Scrolling (done) | Columns, stacks, workspaces, focus, dialogs, fullscreen | Opening a window preserves other column widths; focus stays visible and layout tests pass |
 | 3. Outputs (done) | Multiple monitors, scaling, animations, TOML configuration | Hotplug a mixed-scale monitor mid-animation without losing windows or focus; rebind a shortcut |
-| 4. Overview | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
+| 4. Overview (done) | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
 | 5. Input | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |
 | 6. Session | Panels, secure locking, login session | Log in, reserve panel space, pass the lock checks below and log out cleanly |
 | 7. Compatibility | X11 apps and screen sharing | Run an X11 app, copy between it and a Wayland app, start and stop a portal-based screen share |

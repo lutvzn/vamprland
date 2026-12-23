@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 typedef uint32_t Action;
-enum { Action_Terminal = 0, Action_CloseWindow = 1, Action_Quit = 2, Action_FocusLeft = 3, Action_FocusRight = 4, Action_FocusUp = 5, Action_FocusDown = 6, Action_MoveLeft = 7, Action_MoveRight = 8, Action_StackIn = 9, Action_StackOut = 10, Action_CycleWidth = 11, Action_Fullscreen = 12, Action_Overview = 13, Action_OpenSelection = 14, Action_WorkspaceUp = 15, Action_WorkspaceDown = 16, Action_MoveToWorkspaceUp = 17, Action_MoveToWorkspaceDown = 18, Action_FocusMonitorLeft = 19, Action_FocusMonitorRight = 20, Action_MoveToMonitorLeft = 21, Action_MoveToMonitorRight = 22, Action_CreateOutput = 23 };
+enum { Action_Terminal = 0, Action_CloseWindow = 1, Action_Quit = 2, Action_FocusLeft = 3, Action_FocusRight = 4, Action_FocusUp = 5, Action_FocusDown = 6, Action_MoveLeft = 7, Action_MoveRight = 8, Action_StackIn = 9, Action_StackOut = 10, Action_CycleWidth = 11, Action_Fullscreen = 12, Action_Overview = 13, Action_OpenSelection = 14, Action_NavLeft = 15, Action_NavRight = 16, Action_NavUp = 17, Action_NavDown = 18, Action_WorkspaceUp = 19, Action_WorkspaceDown = 20, Action_MoveToWorkspaceUp = 21, Action_MoveToWorkspaceDown = 22, Action_FocusMonitorLeft = 23, Action_FocusMonitorRight = 24, Action_MoveToMonitorLeft = 25, Action_MoveToMonitorRight = 26, Action_CreateOutput = 27 };
 _Static_assert(sizeof(Action) == 4, "Action: size");
 _Static_assert(_Alignof(Action) == 4, "Action: align");
 
@@ -21,7 +21,12 @@ _Static_assert(offsetof(Binding, mods) == 0, "Binding.mods: offset");
 _Static_assert(offsetof(Binding, keysym) == 4, "Binding.keysym: offset");
 _Static_assert(offsetof(Binding, action) == 8, "Binding.action: offset");
 
-enum { Event_Quit = 0, Event_OutputAdded = 1, Event_OutputChanged = 2, Event_OutputRemoved = 3, Event_WindowOpened = 4, Event_WindowMapped = 5, Event_WindowUnmapped = 6, Event_WindowParent = 7, Event_WindowSized = 8, Event_WindowFullscreen = 9, Event_WindowClicked = 10, Event_OutputClicked = 11, Event_PadAdded = 12, Event_PadRemoved = 13, Event_PadButton = 14, Event_Pressed = 15, Event_Frame = 16 };
+typedef uint32_t Style;
+enum { Style_Floor = 0, Style_Space = 1, Style_Frame = 2, Style_Band = 3, Style_Title = 4, Style_Close = 5, Style_Search = 6, Style_Panel = 7, Style_Icon = 8, Style_Dot = 9, Style_Grid = 10, Style_App = 11 };
+_Static_assert(sizeof(Style) == 4, "Style: size");
+_Static_assert(_Alignof(Style) == 4, "Style: align");
+
+enum { Event_Quit = 0, Event_OutputAdded = 1, Event_OutputChanged = 2, Event_OutputRemoved = 3, Event_OutputArea = 4, Event_WindowOpened = 5, Event_WindowMapped = 6, Event_WindowUnmapped = 7, Event_WindowParent = 8, Event_WindowSized = 9, Event_WindowFullscreen = 10, Event_WindowClicked = 11, Event_WindowApp = 12, Event_OutputClicked = 13, Event_UiKey = 14, Event_UiClicked = 15, Event_UiScrolled = 16, Event_PadAdded = 17, Event_PadRemoved = 18, Event_PadButton = 19, Event_Pressed = 20, Event_Frame = 21 };
 typedef struct Event {
     uint32_t tag;
     union {
@@ -41,6 +46,13 @@ typedef struct Event {
         struct {
             uint64_t id;
         } OutputRemoved;
+        struct {
+            uint64_t id;
+            int32_t x;
+            int32_t y;
+            int32_t w;
+            int32_t h;
+        } OutputArea;
         struct {
             uint64_t id;
             uint64_t parent;
@@ -72,7 +84,24 @@ typedef struct Event {
         } WindowClicked;
         struct {
             uint64_t id;
+            uint64_t app;
+        } WindowApp;
+        struct {
+            uint64_t id;
         } OutputClicked;
+        struct {
+            uint32_t sym;
+            uint32_t ch;
+        } UiKey;
+        struct {
+            uint64_t output;
+            int32_t x;
+            int32_t y;
+        } UiClicked;
+        struct {
+            uint64_t output;
+            int32_t steps;
+        } UiScrolled;
         struct {
             uint64_t id;
         } PadAdded;
@@ -107,6 +136,11 @@ _Static_assert(offsetof(Event, payload.OutputChanged.x) == 16, "Event.payload.Ou
 _Static_assert(offsetof(Event, payload.OutputChanged.w) == 20, "Event.payload.OutputChanged.w: offset");
 _Static_assert(offsetof(Event, payload.OutputChanged.h) == 24, "Event.payload.OutputChanged.h: offset");
 _Static_assert(offsetof(Event, payload.OutputRemoved.id) == 8, "Event.payload.OutputRemoved.id: offset");
+_Static_assert(offsetof(Event, payload.OutputArea.id) == 8, "Event.payload.OutputArea.id: offset");
+_Static_assert(offsetof(Event, payload.OutputArea.x) == 16, "Event.payload.OutputArea.x: offset");
+_Static_assert(offsetof(Event, payload.OutputArea.y) == 20, "Event.payload.OutputArea.y: offset");
+_Static_assert(offsetof(Event, payload.OutputArea.w) == 24, "Event.payload.OutputArea.w: offset");
+_Static_assert(offsetof(Event, payload.OutputArea.h) == 28, "Event.payload.OutputArea.h: offset");
 _Static_assert(offsetof(Event, payload.WindowOpened.id) == 8, "Event.payload.WindowOpened.id: offset");
 _Static_assert(offsetof(Event, payload.WindowOpened.parent) == 16, "Event.payload.WindowOpened.parent: offset");
 _Static_assert(offsetof(Event, payload.WindowMapped.id) == 8, "Event.payload.WindowMapped.id: offset");
@@ -122,7 +156,16 @@ _Static_assert(offsetof(Event, payload.WindowSized.min_h) == 28, "Event.payload.
 _Static_assert(offsetof(Event, payload.WindowFullscreen.id) == 8, "Event.payload.WindowFullscreen.id: offset");
 _Static_assert(offsetof(Event, payload.WindowFullscreen.on) == 16, "Event.payload.WindowFullscreen.on: offset");
 _Static_assert(offsetof(Event, payload.WindowClicked.id) == 8, "Event.payload.WindowClicked.id: offset");
+_Static_assert(offsetof(Event, payload.WindowApp.id) == 8, "Event.payload.WindowApp.id: offset");
+_Static_assert(offsetof(Event, payload.WindowApp.app) == 16, "Event.payload.WindowApp.app: offset");
 _Static_assert(offsetof(Event, payload.OutputClicked.id) == 8, "Event.payload.OutputClicked.id: offset");
+_Static_assert(offsetof(Event, payload.UiKey.sym) == 8, "Event.payload.UiKey.sym: offset");
+_Static_assert(offsetof(Event, payload.UiKey.ch) == 12, "Event.payload.UiKey.ch: offset");
+_Static_assert(offsetof(Event, payload.UiClicked.output) == 8, "Event.payload.UiClicked.output: offset");
+_Static_assert(offsetof(Event, payload.UiClicked.x) == 16, "Event.payload.UiClicked.x: offset");
+_Static_assert(offsetof(Event, payload.UiClicked.y) == 20, "Event.payload.UiClicked.y: offset");
+_Static_assert(offsetof(Event, payload.UiScrolled.output) == 8, "Event.payload.UiScrolled.output: offset");
+_Static_assert(offsetof(Event, payload.UiScrolled.steps) == 16, "Event.payload.UiScrolled.steps: offset");
 _Static_assert(offsetof(Event, payload.PadAdded.id) == 8, "Event.payload.PadAdded.id: offset");
 _Static_assert(offsetof(Event, payload.PadRemoved.id) == 8, "Event.payload.PadRemoved.id: offset");
 _Static_assert(offsetof(Event, payload.PadButton.id) == 8, "Event.payload.PadButton.id: offset");
@@ -132,7 +175,7 @@ _Static_assert(offsetof(Event, payload.Pressed.action) == 8, "Event.payload.Pres
 _Static_assert(offsetof(Event, payload.Frame.output) == 8, "Event.payload.Frame.output: offset");
 _Static_assert(offsetof(Event, payload.Frame.time_ns) == 16, "Event.payload.Frame.time_ns: offset");
 
-enum { Command_Configure = 0, Command_Place = 1, Command_Raise = 2, Command_Focus = 3, Command_Close = 4, Command_Overview = 5, Command_Preview = 6, Command_PadGrab = 7, Command_CreateOutput = 8, Command_Bar = 9, Command_Schedule = 10, Command_Render = 11 };
+enum { Command_Configure = 0, Command_Place = 1, Command_Raise = 2, Command_Focus = 3, Command_Close = 4, Command_Overview = 5, Command_Preview = 6, Command_Item = 7, Command_Items = 8, Command_PadGrab = 9, Command_CreateOutput = 10, Command_Bar = 11, Command_Schedule = 12, Command_Render = 13 };
 typedef struct Command {
     uint32_t tag;
     union {
@@ -150,6 +193,7 @@ typedef struct Command {
         } Place;
         struct {
             uint64_t id;
+            bool over;
         } Raise;
         struct {
             uint64_t id;
@@ -167,7 +211,26 @@ typedef struct Command {
             int32_t y;
             int32_t w;
             int32_t h;
+            bool live;
         } Preview;
+        struct {
+            uint64_t output;
+            uint32_t slot;
+            Style style;
+            bool selected;
+            int32_t x;
+            int32_t y;
+            int32_t w;
+            int32_t h;
+            uint64_t text;
+            uint64_t icon;
+            uint64_t window;
+        } Item;
+        struct {
+            uint64_t output;
+            uint32_t below;
+            uint32_t above;
+        } Items;
         struct {
             uint64_t id;
             bool on;
@@ -187,7 +250,7 @@ typedef struct Command {
         } Render;
     } payload;
 } Command;
-_Static_assert(sizeof(Command) == 40, "Command: size");
+_Static_assert(sizeof(Command) == 72, "Command: size");
 _Static_assert(_Alignof(Command) == 8, "Command: align");
 _Static_assert(offsetof(Command, tag) == 0, "Command.tag: offset");
 _Static_assert(offsetof(Command, payload) == 8, "Command.payload: offset");
@@ -200,6 +263,7 @@ _Static_assert(offsetof(Command, payload.Place.output) == 16, "Command.payload.P
 _Static_assert(offsetof(Command, payload.Place.x) == 24, "Command.payload.Place.x: offset");
 _Static_assert(offsetof(Command, payload.Place.y) == 28, "Command.payload.Place.y: offset");
 _Static_assert(offsetof(Command, payload.Raise.id) == 8, "Command.payload.Raise.id: offset");
+_Static_assert(offsetof(Command, payload.Raise.over) == 16, "Command.payload.Raise.over: offset");
 _Static_assert(offsetof(Command, payload.Focus.id) == 8, "Command.payload.Focus.id: offset");
 _Static_assert(offsetof(Command, payload.Close.id) == 8, "Command.payload.Close.id: offset");
 _Static_assert(offsetof(Command, payload.Overview.on) == 8, "Command.payload.Overview.on: offset");
@@ -209,6 +273,21 @@ _Static_assert(offsetof(Command, payload.Preview.x) == 24, "Command.payload.Prev
 _Static_assert(offsetof(Command, payload.Preview.y) == 28, "Command.payload.Preview.y: offset");
 _Static_assert(offsetof(Command, payload.Preview.w) == 32, "Command.payload.Preview.w: offset");
 _Static_assert(offsetof(Command, payload.Preview.h) == 36, "Command.payload.Preview.h: offset");
+_Static_assert(offsetof(Command, payload.Preview.live) == 40, "Command.payload.Preview.live: offset");
+_Static_assert(offsetof(Command, payload.Item.output) == 8, "Command.payload.Item.output: offset");
+_Static_assert(offsetof(Command, payload.Item.slot) == 16, "Command.payload.Item.slot: offset");
+_Static_assert(offsetof(Command, payload.Item.style) == 20, "Command.payload.Item.style: offset");
+_Static_assert(offsetof(Command, payload.Item.selected) == 24, "Command.payload.Item.selected: offset");
+_Static_assert(offsetof(Command, payload.Item.x) == 28, "Command.payload.Item.x: offset");
+_Static_assert(offsetof(Command, payload.Item.y) == 32, "Command.payload.Item.y: offset");
+_Static_assert(offsetof(Command, payload.Item.w) == 36, "Command.payload.Item.w: offset");
+_Static_assert(offsetof(Command, payload.Item.h) == 40, "Command.payload.Item.h: offset");
+_Static_assert(offsetof(Command, payload.Item.text) == 48, "Command.payload.Item.text: offset");
+_Static_assert(offsetof(Command, payload.Item.icon) == 56, "Command.payload.Item.icon: offset");
+_Static_assert(offsetof(Command, payload.Item.window) == 64, "Command.payload.Item.window: offset");
+_Static_assert(offsetof(Command, payload.Items.output) == 8, "Command.payload.Items.output: offset");
+_Static_assert(offsetof(Command, payload.Items.below) == 16, "Command.payload.Items.below: offset");
+_Static_assert(offsetof(Command, payload.Items.above) == 20, "Command.payload.Items.above: offset");
 _Static_assert(offsetof(Command, payload.PadGrab.id) == 8, "Command.payload.PadGrab.id: offset");
 _Static_assert(offsetof(Command, payload.PadGrab.on) == 16, "Command.payload.PadGrab.on: offset");
 _Static_assert(offsetof(Command, payload.Bar.output) == 8, "Command.payload.Bar.output: offset");

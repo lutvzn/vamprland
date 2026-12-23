@@ -214,7 +214,7 @@ test "the overview takes the keyboard, shows the workspace and gives everything 
     assert shown.len() == 2 && shown[0].0 == 12 && shown[0].1.x + shown[0].1.w <= shown[1].1.x
     for p in shown { assert p.1.w > 0 && p.1.x + p.1.w <= W && p.1.y + p.1.h <= H }
     for c in press(mut s, [.FocusLeft]) { if c is .Focus { .. } { assert false } }
-    let back = press(mut s, [.OpenSelection])
+    let back = press(mut s, [.Overview])
     assert back.contains(.Overview { on: false }) && back.contains(.Focus { id: 12 })
 }
 
@@ -248,7 +248,7 @@ test "windows survive while there is no output" {
         .WindowUnmapped { id: 11 }, .WindowClicked { id: 13 }, .WindowFullscreen { id: 40, on: true },
     ])
     let _ = press(mut s, [
-        .Overview, .OpenSelection, .Fullscreen, .CycleWidth, .MoveLeft, .MoveRight, .StackIn, .StackOut,
+        .Overview, .Overview, .Fullscreen, .CycleWidth, .MoveLeft, .MoveRight, .StackIn, .StackOut,
         .MoveToWorkspaceDown, .WorkspaceUp, .CloseWindow,
     ])
     let out = run(mut s, [.OutputAdded { id: 2, key: 1, x: 0, w: 1920, h: 1080 }])
@@ -360,6 +360,16 @@ test "a mixed-scale monitor comes and goes in the middle of an animation" {
     assert s.rect(11) == Rect { x: 0, y: 0, w: 600, h: 800 }
 }
 
+test "panels take space from tiles, but not from fullscreen windows" {
+    let s = with(1)
+    let out = run(mut s, [.OutputArea { id: 1, x: 0, y: 40, w: W, h: H - 40 }])
+    assert out.contains(.Configure { id: 11, w: 600, h: 760, fullscreen: false })
+    rest(mut s)
+    assert s.rect(11) == Rect { x: 0, y: 40, w: 600, h: 760 }
+    let _ = press(mut s, [.Fullscreen])
+    assert s.rect(11) == Rect { x: 0, y: 0, w: W, h: H }
+}
+
 /// What has to hold after every event, whatever came before.
 priv fn check(s: State) needs { std.test.Asserts } {
     assert s.current < s.monitors.len()
@@ -382,7 +392,7 @@ priv fn check(s: State) needs { std.test.Asserts } {
             assert ws.col < ws.columns.len()
             let x = s.column_x(mon, i, ws.col).to_f64()
             let w = s.column_width(mon, ws.columns[ws.col]).to_f64()
-            let full = m.w.to_f64()
+            let full = m.area.w.to_f64()
             assert ws.scroll.to <= x && (x + w <= ws.scroll.to + full || w > full)
         }
     }
@@ -437,7 +447,9 @@ test "random sessions keep the layout valid" (seed: u64, mut random: std.Tape) {
             11 => .WindowClicked { id: any },
             12 => .PadButton { id: 1 + random.pick(2), code: [0x13cu32, 0x222, 0x130][random.pick(3)], down: random.bool() },
             13 | 14 => if free { .OutputAdded { id: next, key, x, w, h } } else { .OutputRemoved { id: output } },
-            15 => .OutputClicked { id: output },
+            15 => if random.bool() { .OutputClicked { id: output } } else {
+                .OutputArea { id: output, x: 10, y: 30, w: w / 2, h: h / 2 }
+            },
             _ => .Pressed { action: actions[random.pick(actions.len())] },
         }
         next += 1

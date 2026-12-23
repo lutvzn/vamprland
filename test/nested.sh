@@ -10,7 +10,7 @@ if [ $# = 0 ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     declare -A jobs
-    for name in basics scrolling fullscreen dialog firefox overview monitors; do
+    for name in basics scrolling fullscreen dialog firefox overview panels monitors; do
         "$0" "$name" >"$logs/$name" 2>&1 &
         jobs[$name]=$!
     done
@@ -271,6 +271,16 @@ JS
 }
 
 overview() {
+    # Two apps and an icon of our own, and none of the system's.
+    mkdir -p "$tmp/share/applications"
+    export XDG_DATA_DIRS=$tmp/share XDG_DATA_HOME=$tmp/none
+    app() { # ID NAME COMMAND
+        printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nIcon=%s\n' "$2" "$3" "$tmp/icon.png" \
+            >"$tmp/share/applications/$1.desktop"
+    }
+    magick -size 64x64 xc:'#ffff00' "$tmp/icon.png"
+    app "$app_id" Terminal "touch $tmp/terminal"
+    app painter Painter "touch $tmp/painter %U"
     start "$foot -o colors-dark.background=0000ff"
     expect_bar "0 512" "under the first window"
     xdotool key alt+Return
@@ -278,16 +288,79 @@ overview() {
     sleep 0.5
     pixel_is 10,700 0000FF || fail "the window is $(pixel 10,700)"
     xdotool key alt+o
-    # Two windows of 512x760 become two of about 362x537 at 75 and 587, above the middle row.
-    wait_for "previews instead of windows" pixel_is 10,700 000000
-    wait_for "the first preview" pixel_is 256,600 0000FF
-    pixel_is 768,600 0000FF || fail "no second preview, but $(pixel 768,600)"
-    # The preview has to stay live, and keys must not reach the window.
-    xdotool type "x"
-    click 256 400
+    # Two windows of 512x760 become two of 274x407 with their middle at 264 and 760.
+    wait_for "previews instead of windows" pixel_is 5,300 110A0F
+    wait_for "the first preview" pixel_is 264,450 0000FF
+    wait_for "the second preview" pixel_is 760,450 0000FF
+    wait_for "the icon of the running app in the dash" pixel_is 476,712 FFFF00
+    click 264 400
     expect_bar "0 512" "under the window that was clicked"
     [ -n "$(size)" ]
     echo "previews work"
+
+    xdotool key alt+o
+    sleep 0.3
+    xdotool type --delay 20 pain
+    sleep 0.3
+    xdotool key Return
+    wait_for "the app that was searched for" test -e "$tmp/painter"
+    expect_bar "0 512" "after the overview closed"
+    xdotool key alt+o
+    sleep 0.3
+    # From the windows to the dash, along to the grid button, and to the second app.
+    xdotool key Down Right Return Right
+    sleep 0.3
+    ! [ -e "$tmp/terminal" ] || fail "started too early"
+    xdotool key Return
+    wait_for "the app from the grid" test -e "$tmp/terminal"
+    echo "search and the app grid work"
+
+    # The corner of the second preview.
+    xdotool key alt+o
+    sleep 0.4
+    click 875 176
+    wait_for "the second window to close" foots_are 1
+    xdotool key Escape
+    expect_bar "0 512" "under the window that is left"
+    [ -n "$(size)" ]
+    echo "closing from the overview works"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+panels() {
+    export GDK_BACKEND=wayland GSETTINGS_BACKEND=memory
+    start "$foot -o colors-dark.background=0000ff"
+    expect_bar "0 512" "under foot"
+    local socket before after
+    socket=$(find "$XDG_RUNTIME_DIR" -name 'wayland-*' ! -name '*.lock' -printf %f)
+    before=$(size)
+    WAYLAND_DISPLAY=$socket python3 test/panel.py &
+    local panel=$!
+    wait_for "the panel" pixel_is 900,20 00FF00
+    wait_for "foot below it" pixel_is 300,60 FFFFFF
+    sleep 0.3
+    after=$(size)
+    [ "${after% *}" -lt "${before% *}" ] || fail "foot has $after, and had $before before the panel"
+    xdotool key alt+o
+    wait_for "the overview" pixel_is 5,300 110A0F
+    pixel_is 900,20 00FF00 || fail "the overview hides the panel"
+    xdotool key Escape alt+f
+    wait_for "fullscreen over the panel" pixel_is 900,20 0000FF
+    xdotool key alt+f
+    wait_for "the panel after fullscreen" pixel_is 900,20 00FF00
+    WAYLAND_DISPLAY=$socket python3 test/panel.py "$tmp/typed" &
+    wait_for "the launcher" pixel_is 512,400 FF0000
+    xdotool type --delay 30 "hi."
+    typed() { [ "$(cat "$tmp/typed" 2>/dev/null)" = hi. ]; }
+    wait_for "keys in the launcher" typed
+    sleep 0.3
+    [ "$(size)" = "$after" ] || fail "foot did not get the keyboard back"
+    kill "$panel"
+    got_back() { [ "$(size)" = "$before" ]; }
+    sleep 0.5
+    got_back || fail "foot did not get the space back"
+    echo "panels and launchers work: $before to $after and back"
     xdotool key alt+Escape
     clean_exit
 }
