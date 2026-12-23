@@ -41,3 +41,7 @@ blood run vamprland.core.abi.main > build/abi.h && mv build/abi.h shim/abi.h
 
 Blood refuses sanitizer flags in a manifest. To check the C code with them, set `BLOOD_CC` to a
 script that runs `clang -fsanitize=address,undefined "$@"`.
+
+## License
+
+[GPL-3.0](LICENSE)
