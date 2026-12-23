@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=vamprland
+Comment=A scrolling Wayland compositor
+Exec=vamprland-session
+DesktopNames=vamprland

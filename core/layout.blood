@@ -483,7 +483,7 @@ pub fn State.act(mut s: State, action: vamprland.input.Action) {
             if s.overview { s.asked = .Some(action) }
             return
         }
-        .Terminal | .CloseWindow | .Quit | .CreateOutput => return,
+        .Terminal | .Lock | .CloseWindow | .Quit | .CreateOutput => return,
         _ => {}
     }
     // Everything else rearranges the strip, so uncover it.
@@ -543,7 +543,7 @@ pub fn State.act(mut s: State, action: vamprland.input.Action) {
                 s.send_column(m + 1, to)
             }
         }
-        .Terminal | .CloseWindow | .Quit | .CreateOutput | .Fullscreen | .Overview | .OpenSelection => {}
+        .Terminal | .Lock | .CloseWindow | .Quit | .CreateOutput | .Fullscreen | .Overview | .OpenSelection => {}
         .NavLeft | .NavRight | .NavUp | .NavDown | .Back | .Keyboard => {}
         .WorkspaceUp | .WorkspaceDown | .FocusMonitorLeft | .FocusMonitorRight => {}
     }

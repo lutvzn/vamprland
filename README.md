@@ -42,7 +42,8 @@ test/nested.sh                                   # end to end, in private X serv
 | Alt+Ctrl+Shift+Left/Right | Move the column to that monitor |
 | Alt+F | Fullscreen |
 | Alt+O | Overview, see below |
-| Alt+Escape | Quit |
+| Alt+L | Lock the screen |
+| Alt+Escape | Quit, which also logs out |
 | Ctrl+Alt+F1–F12 | Switch virtual terminal, when not nested |
 
 The keyboard layout comes from `XKB_DEFAULT_LAYOUT`. Click a window to focus it.
@@ -85,6 +86,25 @@ starts may type into other apps.
 
 Panels, wallpapers and launchers that use wlr-layer-shell work, such as Waybar and fuzzel.
 
+## Log in to it
+
+This adds vamprland to login screens that look in `/usr/local/share/wayland-sessions`:
+
+```sh
+sudo session/install.sh
+```
+
+It copies `build/vamprland`, so run it again after a build. Output goes to the journal:
+`journalctl --user -t vamprland`, or without `--user`.
+
+Alt+L locks the screen with [swaylock](https://github.com/swaywm/swaylock), which has to be installed. If the
+lock screen crashes, the session stays locked and a new one starts. To lock when idle and before sleep, add
+this to `startup` below:
+
+```
+swayidle -w timeout 300 'swaylock -f' before-sleep 'swaylock -f'
+```
+
 ## Configure
 
 vamprland reads `~/.config/vamprland/config.toml` when it starts. Everything in it is optional. A mistake
@@ -93,6 +113,8 @@ is reported on the terminal and only costs the setting that it is in.
 ```toml
 terminal = "foot"       # what startup and Alt+Return run
 animation-ms = 250      # 0 turns animations off
+startup = ["waybar"]    # commands to run at the start, instead of the terminal
+lock = "swaylock"
 keyboard = "wvkbd-mobintl"   # starts the on-screen keyboard; "" for none
 overview-button = "right"    # or "left" or "none"; only shows with a touchscreen
 pinned = ["firefox"]    # always in the dash: names of .desktop files without the ending
@@ -116,7 +138,7 @@ name = "HDMI-A-1"
 log. Keys use their [XKB names](https://xkbcommon.org/doc/current/xkbcommon-keysyms_8h.html) without
 `XKB_KEY_`, after any of `Shift`, `Ctrl`, `Alt` and `Super`. The actions are:
 
-`terminal`, `close-window`, `quit`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-left`,
+`terminal`, `lock`, `close-window`, `quit`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-left`,
 `move-right`, `stack-in`, `stack-out`, `cycle-width`, `fullscreen`, `overview`, `open-selection`,
 `nav-left`, `nav-right`, `nav-up`, `nav-down`, `back`, `keyboard`, `workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
 `focus-monitor-left`, `focus-monitor-right`, `move-to-monitor-left`, `move-to-monitor-right`, and

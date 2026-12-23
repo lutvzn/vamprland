@@ -62,8 +62,13 @@ pub fn main() -> u8 {
         defer vamprland.shim.Shim.close()
         for o in config.outputs { vamprland.shim.Shim.configure_output(std.ffi.CStr.from_str(o.name) ?? c"", o.scale) }
         vamprland.shim.Shim.configure_keyboard(std.ffi.CStr.from_str(config.keyboard) ?? c"")
+        vamprland.shim.Shim.configure_lock(std.ffi.CStr.from_str(config.lock) ?? c"")
         if !vamprland.shim.Shim.open(bindings(config.keys)) { return 1 }
-        vamprland.shim.Shim.spawn(terminal)
+        if std.sys.Env.var("VAMPRLAND_READY") is .Some(command) {
+            vamprland.shim.Shim.spawn(std.ffi.CStr.from_str(command) ?? c"true")
+        }
+        if args.len() > 0 || config.startup.is_empty() { vamprland.shim.Shim.spawn(terminal) }
+        for command in config.startup { vamprland.shim.Shim.spawn(std.ffi.CStr.from_str(command) ?? c"true") }
 
         let state = vamprland.core.State.new()
         state.anim_ns = config.animation_ms * 1000000
@@ -87,6 +92,7 @@ pub fn main() -> u8 {
             if n < 0 { return 1 }
             for i in 0..n.to_u64() {
                 if events[i] is .Pressed(.Terminal) { vamprland.shim.Shim.spawn(terminal) }
+                if events[i] is .Pressed(.Lock) { vamprland.shim.Shim.lock() }
                 vamprland.shell.step(mut shell, mut state, events[i], mut commands)
             }
             if shell.stale {

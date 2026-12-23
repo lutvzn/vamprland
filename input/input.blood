@@ -4,6 +4,8 @@ namespace vamprland.input
 @repr(u32) @derive(abi.C, Copy, Eq, Show)
 pub enum Action {
     Terminal,
+    /// Locks the session.
+    Lock,
     CloseWindow,
     Quit,
     FocusLeft,
@@ -62,6 +64,7 @@ pub fn bindings() -> Vec<Binding> {
         Binding { mods: ALT, keysym: 0xff51, action: .FocusLeft }, // Left
         Binding { mods: ALT, keysym: 0xff53, action: .FocusRight }, // Right
         Binding { mods: ALT, keysym: 0x6b, action: .FocusUp }, // k
+        Binding { mods: ALT, keysym: 0x6c, action: .Lock }, // l
         Binding { mods: ALT, keysym: 0x6a, action: .FocusDown }, // j
         Binding { mods: ALT_SHIFT, keysym: 0xff51, action: .MoveLeft },
         Binding { mods: ALT_SHIFT, keysym: 0xff53, action: .MoveRight },
@@ -85,6 +88,7 @@ pub fn bindings() -> Vec<Binding> {
 pub fn action(name: str) -> Option<Action> {
     .Some(match name {
         "terminal" => .Terminal,
+        "lock" => .Lock,
         "close-window" => .CloseWindow,
         "quit" => .Quit,
         "focus-left" => .FocusLeft,

@@ -1,0 +1,24 @@
+#!/bin/sh
+# What a login screen runs. It ties vamprland to the user's systemd services, and cleans up after it.
+if [ "${1-}" != -l ]; then
+    # Through a login shell, for the environment from the user's profile.
+    case ${SHELL-} in
+        */bash | */zsh | */sh) exec "$SHELL" -l -c 'exec "$0" -l' "$0" ;;
+    esac
+fi
+if systemctl --user --quiet is-active vamprland-session.target; then
+    echo "vamprland is already running" >&2
+    exit 1
+fi
+export XDG_CURRENT_DESKTOP=vamprland XDG_SESSION_TYPE=wayland
+shared="DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE"
+# vamprland runs this as soon as programs can connect.
+export VAMPRLAND_READY="dbus-update-activation-environment $shared
+    systemctl --user import-environment $shared
+    systemctl --user start vamprland-session.target"
+systemd-cat -t vamprland vamprland
+status=$?
+systemctl --user stop vamprland-session.target graphical-session.target
+# shellcheck disable=SC2086
+systemctl --user unset-environment $shared
+exit $status

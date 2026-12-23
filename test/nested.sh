@@ -10,7 +10,7 @@ if [ $# = 0 ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     declare -A jobs
-    for name in basics scrolling fullscreen dialog firefox overview panels typing monitors; do
+    for name in basics scrolling fullscreen dialog firefox overview panels typing lock monitors; do
         "$0" "$name" >"$logs/$name" 2>&1 &
         jobs[$name]=$!
     done
@@ -427,6 +427,31 @@ TOML
     wait_for "the first workspace" pixel_is 256,600 0000FF
     echo "dragging works"
     xdotool key alt+Escape
+    clean_exit
+}
+
+lock() {
+    mkdir -p "$tmp/.config/vamprland"
+    echo 'lock = "swaylock -c ff00ff -u"' >"$tmp/.config/vamprland/config.toml"
+    start "$foot -o colors-dark.background=0000ff"
+    expect_bar "0 512" "under foot"
+    [ -n "$(size)" ]
+    xdotool key alt+l
+    wait_for "the lock screen" pixel_is 300,600 FF00FF
+    # Without Return: users of a toolbox have no password, so that would unlock it.
+    xdotool type --delay 20 "abc"
+    xdotool key alt+r alt+o alt+q alt+Escape
+    click 300 600
+    sleep 0.3
+    pixel_is 300,600 FF00FF || fail "the lock screen went away"
+    # Its command line, as every test has one of its own.
+    pkill -9 -P 1 -f "^swaylock -c ff00ff -u" -u "$(id -u)" || true
+    for _ in 1 2 3 4 5; do ! pixel_is 300,600 0000FF || fail "the desktop shows without a locker"; done
+    sleep 1.2
+    wait_for "another lock screen" pixel_is 300,600 FF00FF
+    foots_are 1 || fail "input got through"
+    echo "the lock screen holds"
+    kill -TERM "$vl"
     clean_exit
 }
 

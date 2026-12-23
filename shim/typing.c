@@ -3,14 +3,11 @@
 #define _GNU_SOURCE
 #define WLR_USE_UNSTABLE
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_input_method_v2.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
-#include <wlr/util/log.h>
 #include "shim.h"
 
 struct field {
@@ -44,22 +41,11 @@ static void client_destroy(struct wl_listener *l, void *data) {
 
 static void show(bool automatic) {
 	if (k.client || !k.command || !*k.command) return;
-	int fds[2];
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) < 0) {
-		wlr_log_errno(WLR_ERROR, "Cannot connect the on-screen keyboard");
-		return;
-	}
-	if (!(k.client = wl_client_create(s.display, fds[0]))) {
-		close(fds[0]);
-		close(fds[1]);
-		return;
-	}
+	if (!(k.client = spawn_trusted(k.command))) return;
 	k.client_destroy.notify = client_destroy;
 	wl_client_add_destroy_listener(k.client, &k.client_destroy);
 	k.automatic = automatic;
 	k.in_overview = s.overview;
-	spawn(k.command, fds[1]);
-	close(fds[1]);
 }
 
 static void hide(void) {

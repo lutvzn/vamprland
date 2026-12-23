@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["vl_*"]
         linux: Link {
-            c_sources: ["shim.c", "gamepad.c", "panels.c", "touch.c", "typing.c", "ui.c"]
+            c_sources: ["shim.c", "gamepad.c", "lock.c", "panels.c", "touch.c", "typing.c", "ui.c"]
             c_flags: [
                 "-std=c11",
                 "-Wall",

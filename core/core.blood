@@ -296,7 +296,7 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
         }
         .Pressed { action } => match action {
             // Starting programs is up to main.
-            .Terminal => return,
+            .Terminal | .Lock => return,
             .Quit => { s.running = false }
             .CloseWindow => {
                 if s.focus != 0 { out.push(.Close { id: s.focus }) }

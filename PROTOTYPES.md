@@ -122,3 +122,20 @@ again.
   not package it.
 - X and Y are those of an Xbox controller. Others may report them the other way round.
 - Real touchscreens, touchpads and controllers are untested.
+
+## Locking and logging in (step 6)
+
+Tested in a virtual machine with swaylock, a session under systemd, and sanitizers:
+
+| Check | Result |
+|---|---|
+| Keys, shortcuts, touches, swipes and a controller while locked | Nothing reaches apps or the desktop |
+| Kill the locker | Black, then a new locker after a second; the desktop never shows |
+| Another program tries to take over at that moment | Refused; only a locker that vamprland started can |
+| Attach a monitor while locked (nested) | The locker covers it; the desktop never shows |
+| Suspend and resume every device while locked | The locker comes back and unlocks |
+| Wrong and right password | Stays locked, unlocks |
+| Log in with a panel and an app, log out | Services start and stop, and no process is left |
+
+After a full sleep, the virtual graphics card lost its contents and stayed black, with errors from its driver.
+So **real suspend on the laptop is untested**, as are login screens and Waybar.

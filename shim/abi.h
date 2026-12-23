@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 typedef uint32_t Action;
-enum { Action_Terminal = 0, Action_CloseWindow = 1, Action_Quit = 2, Action_FocusLeft = 3, Action_FocusRight = 4, Action_FocusUp = 5, Action_FocusDown = 6, Action_MoveLeft = 7, Action_MoveRight = 8, Action_StackIn = 9, Action_StackOut = 10, Action_CycleWidth = 11, Action_Fullscreen = 12, Action_Overview = 13, Action_OpenSelection = 14, Action_NavLeft = 15, Action_NavRight = 16, Action_NavUp = 17, Action_NavDown = 18, Action_Back = 19, Action_Keyboard = 20, Action_WorkspaceUp = 21, Action_WorkspaceDown = 22, Action_MoveToWorkspaceUp = 23, Action_MoveToWorkspaceDown = 24, Action_FocusMonitorLeft = 25, Action_FocusMonitorRight = 26, Action_MoveToMonitorLeft = 27, Action_MoveToMonitorRight = 28, Action_CreateOutput = 29 };
+enum { Action_Terminal = 0, Action_Lock = 1, Action_CloseWindow = 2, Action_Quit = 3, Action_FocusLeft = 4, Action_FocusRight = 5, Action_FocusUp = 6, Action_FocusDown = 7, Action_MoveLeft = 8, Action_MoveRight = 9, Action_StackIn = 10, Action_StackOut = 11, Action_CycleWidth = 12, Action_Fullscreen = 13, Action_Overview = 14, Action_OpenSelection = 15, Action_NavLeft = 16, Action_NavRight = 17, Action_NavUp = 18, Action_NavDown = 19, Action_Back = 20, Action_Keyboard = 21, Action_WorkspaceUp = 22, Action_WorkspaceDown = 23, Action_MoveToWorkspaceUp = 24, Action_MoveToWorkspaceDown = 25, Action_FocusMonitorLeft = 26, Action_FocusMonitorRight = 27, Action_MoveToMonitorLeft = 28, Action_MoveToMonitorRight = 29, Action_CreateOutput = 30 };
 _Static_assert(sizeof(Action) == 4, "Action: size");
 _Static_assert(_Alignof(Action) == 4, "Action: align");
 

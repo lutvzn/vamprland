@@ -54,6 +54,8 @@ static void report_swipe(uint32_t fingers, double dx, double dy, bool done) {
 	push((Event){ .tag = Event_Swiped, .payload.Swiped = { fingers, lround(dx), lround(dy), done } });
 }
 
+static void lift(struct contact *c, uint32_t time, bool cancelled);
+
 // All contacts become one swipe, and whoever had them hears that they never were.
 static void begin_swipe(uint32_t time) {
 	for (size_t i = 0; i < 16; i++) {
@@ -73,6 +75,10 @@ static void begin_swipe(uint32_t time) {
 	if (t.swiping > t.fingers) t.fingers = t.swiping;
 }
 
+void touch_cancel(void) {
+	for (size_t i = 0; i < 16; i++) if (t.contacts[i].down) lift(&t.contacts[i], 0, true);
+}
+
 static void on_down(struct wl_listener *l, void *data) {
 	const struct wlr_touch_down_event *e = data;
 	struct contact *c = NULL;
@@ -82,6 +88,7 @@ static void on_down(struct wl_listener *l, void *data) {
 	wlr_cursor_absolute_to_layout_coords(s.cursor, &e->touch->base, e->x, e->y, &x, &y);
 	*c = (struct contact){ .down = true, .id = e->touch_id, .x = x, .y = y, .from_x = x, .from_y = y };
 	s.touched = true;
+	activity();
 	// Fingers that join while others already swipe count as well.
 	if (t.swiping || count(APP) + count(UI) >= 3) {
 		c->use = SWIPE;
@@ -214,8 +221,7 @@ static void screen_destroy(struct wl_listener *l, void *data) {
 	wl_list_remove(&screen->link);
 	wl_list_remove(&screen->destroy.link);
 	free(screen);
-	// Its fingers will never lift.
-	for (size_t i = 0; i < 16; i++) if (t.contacts[i].down) lift(&t.contacts[i], 0, true);
+	touch_cancel(); // Its fingers will never lift.
 	set_capabilities();
 	if (wl_list_empty(&t.screens)) push((Event){ .tag = Event_Touchscreen, .payload.Touchscreen = { false } });
 }
@@ -264,6 +270,7 @@ bool touch_open(void) {
 
 void touch_close(void) {
 	if (!t.hold) return;
+	touch_cancel();
 	struct wl_listener *all[] = { &t.down, &t.up, &t.motion, &t.cancel, &t.frame, &t.swipe_begin,
 		&t.swipe_update, &t.swipe_end };
 	for (size_t i = 0; i < sizeof all / sizeof *all; i++) wl_list_remove(&all[i]->link);

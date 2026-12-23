@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -24,6 +25,8 @@
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_idle_inhibit_v1.h>
+#include <wlr/types/wlr_idle_notify_v1.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
@@ -64,7 +67,23 @@ struct keyboard {
 
 struct state s;
 
+// What someone does with the desktop. Letting go of something is not among it.
+static bool is_input(const Event *e) {
+	switch (e->tag) {
+	case Event_WindowClicked: case Event_OutputClicked: case Event_Pressed: case Event_PadPointed:
+	case Event_UiKey: case Event_UiDown: case Event_UiMoved: case Event_UiHeld: case Event_UiUp: case Event_UiScrolled:
+		return true;
+	case Event_PadButton:
+		return e->payload.PadButton.down;
+	case Event_Swiped:
+		return !e->payload.Swiped.done;
+	default:
+		return false;
+	}
+}
+
 void push(Event event) {
+	if (s.locked && is_input(&event)) return;
 	if (s.queued == s.queue_cap) {
 		size_t cap = s.queue_cap ? s.queue_cap * 2 : 64;
 		Event *grown = realloc(s.queue, cap * sizeof *grown);
@@ -136,6 +155,7 @@ static void arrange_outputs(void) {
 			o->box = box;
 			o->reported = true;
 			o->area = (struct wlr_box){ 0, 0, box.width, box.height };
+			lock_resize(o);
 			panels_arrange(o);
 		}
 	}
@@ -167,7 +187,9 @@ static void output_destroy(struct wl_listener *l, void *data) {
 	wl_list_remove(&o->request_state.link);
 	wl_list_remove(&o->destroy.link);
 	free(o);
+	if (!s.scene) return; // We are closing, and the other outputs have lost their place in it.
 	arrange_outputs();
+	lock_confirm(); // It may have been the last one to wait for.
 	// Someone closed the window that we are nested in.
 	if (!s.session && wl_list_empty(&s.outputs)) push((Event){ .tag = Event_Quit });
 }
@@ -548,6 +570,43 @@ static void new_surface(struct wl_listener *l, void *data) {
 	listen_to(&surface->events.destroy, &f->destroy, surface_destroy);
 }
 
+// --- Idling, for programs such as swayidle
+
+static void check_inhibitors(void) {
+	bool playing = false;
+	struct wlr_idle_inhibitor_v1 *i;
+	wl_list_for_each(i, &s.inhibitors->inhibitors, link) playing |= i->surface->mapped;
+	wlr_idle_notifier_v1_set_inhibited(s.idle, playing);
+}
+
+void activity(void) {
+	check_inhibitors(); // Rather than following the life of each one.
+	wlr_idle_notifier_v1_notify_activity(s.idle, s.seat);
+}
+
+struct inhibitor {
+	struct wl_listener destroy;
+};
+
+static int after_inhibitor(void *data) {
+	check_inhibitors();
+	return 0;
+}
+
+static void inhibitor_destroy(struct wl_listener *l, void *data) {
+	struct inhibitor *i = wl_container_of(l, i, destroy);
+	wl_list_remove(&i->destroy.link);
+	free(i);
+	wl_event_source_timer_update(s.inhibitor_gone, 1); // It is still in the list.
+}
+
+static void new_inhibitor(struct wl_listener *l, void *data) {
+	struct wlr_idle_inhibitor_v1 *inhibitor = data;
+	struct inhibitor *i = must_alloc(sizeof *i);
+	listen_to(&inhibitor->events.destroy, &i->destroy, inhibitor_destroy);
+	check_inhibitors();
+}
+
 // --- Pointer
 
 struct output *output_under_cursor(void) {
@@ -605,6 +664,7 @@ static uint32_t now_msec(void) {
 
 static void cursor_motion(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_motion_event *e = data;
+	activity();
 	s.touched = false;
 	wlr_cursor_move(s.cursor, &e->pointer->base, e->delta_x, e->delta_y);
 	point(e->time_msec);
@@ -612,6 +672,7 @@ static void cursor_motion(struct wl_listener *l, void *data) {
 
 static void cursor_motion_absolute(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_motion_absolute_event *e = data;
+	activity();
 	wlr_cursor_warp_absolute(s.cursor, &e->pointer->base, e->x, e->y);
 	point(e->time_msec);
 }
@@ -652,6 +713,7 @@ static void press_button(uint32_t time, uint32_t button, bool down) {
 
 static void cursor_button(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_button_event *e = data;
+	activity();
 	s.touched = false;
 	press_button(e->time_msec, e->button, e->state == WL_POINTER_BUTTON_STATE_PRESSED);
 }
@@ -671,7 +733,8 @@ void pointer_nudge(double dx, double dy) {
 static void cursor_axis(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_axis_event *e = data;
 	struct output *o = output_under_cursor();
-	if (s.overview && o && !s.seat->pointer_state.focused_surface) {
+	activity();
+	if (s.overview && !s.locked && o && !s.seat->pointer_state.focused_surface) {
 		if (e->orientation != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
 		// A notch of a wheel is 120, and about 40 pixels of a touchpad count as much.
 		s.scrolled += e->delta_discrete ? e->delta_discrete / 120.0 : e->delta / 40;
@@ -765,8 +828,9 @@ static void keyboard_key(struct wl_listener *l, void *data) {
 	struct keyboard *k = wl_container_of(l, k, key);
 	const struct wlr_keyboard_key_event *e = data;
 	bool tracked = e->keycode < KEY_CNT;
+	activity();
 	if (e->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		const Binding *b = tracked ? find_binding(k->wlr, e->keycode + 8) : NULL;
+		const Binding *b = tracked && !s.locked ? find_binding(k->wlr, e->keycode + 8) : NULL;
 		if (b) {
 			k->swallowed[e->keycode] = true;
 			push((Event){ .tag = Event_Pressed, .payload.Pressed = { b->action } });
@@ -776,7 +840,7 @@ static void keyboard_key(struct wl_listener *l, void *data) {
 			k->swallowed[e->keycode] = true;
 			return;
 		}
-		if (tracked && s.overview && !s.seat->keyboard_state.focused_surface) {
+		if (tracked && s.overview && !s.locked && !s.seat->keyboard_state.focused_surface) {
 			// shortcut: held keys do not repeat, add a timer when someone misses that.
 			k->swallowed[e->keycode] = true;
 			bool shortcut = wlr_keyboard_get_modifiers(k->wlr) &
@@ -840,8 +904,8 @@ static void new_input(struct wl_listener *l, void *data) {
 
 // Gives the keyboard to whatever should have it now.
 void refocus(void) {
-	struct window *w = s.overview ? NULL : find_window(s.focused);
-	struct wlr_surface *surface = panels_focus();
+	struct window *w = s.overview || s.locked ? NULL : find_window(s.focused);
+	struct wlr_surface *surface = s.locked ? lock_focus() : panels_focus();
 	if (!surface && w) surface = w->xdg->base->surface;
 	if (!surface) {
 		wlr_seat_keyboard_notify_clear_focus(s.seat);
@@ -918,6 +982,9 @@ bool vl_open(const Binding *bindings, size_t count) {
 	if (!shell || !compositor || !shapes || !wlr_primary_selection_v1_device_manager_create(s.display) ||
 			!wlr_subcompositor_create(s.display) || !wlr_data_device_manager_create(s.display) ||
 			!(s.layout = wlr_output_layout_create(s.display)) || !(s.scene = wlr_scene_create()) ||
+			!(s.idle = wlr_idle_notifier_v1_create(s.display)) ||
+			!(s.inhibitors = wlr_idle_inhibit_v1_create(s.display)) ||
+			!(s.inhibitor_gone = wl_event_loop_add_timer(s.loop, after_inhibitor, NULL)) ||
 			!wlr_viewporter_create(s.display) || !wlr_fractional_scale_manager_v1_create(s.display, 1) ||
 			!(s.back_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.bottom_layer = wlr_scene_tree_create(&s.scene->tree)) ||
@@ -929,13 +996,15 @@ bool vl_open(const Binding *bindings, size_t count) {
 			!(s.top_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.full_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.overlay_layer = wlr_scene_tree_create(&s.scene->tree)) ||
-			!(s.popup_layer = wlr_scene_tree_create(&s.scene->tree)) || !panels_open() ||
+			!(s.popup_layer = wlr_scene_tree_create(&s.scene->tree)) ||
+			!(s.lock_layer = wlr_scene_tree_create(&s.scene->tree)) || !panels_open() || !lock_open() ||
 			!(s.cursor = wlr_cursor_create()) || !(s.xcursors = wlr_xcursor_manager_create(NULL, 24)) ||
 			!(s.seat = wlr_seat_create(s.display, "seat0")) || !touch_open() || !typing_open())
 		return false;
 	listen_to(&shell->events.new_toplevel, &s.new_toplevel, new_toplevel);
 	listen_to(&shell->events.new_popup, &s.new_popup, new_popup);
 	listen_to(&compositor->events.new_surface, &s.new_surface, new_surface);
+	listen_to(&s.inhibitors->events.new_inhibitor, &s.new_inhibitor, new_inhibitor);
 	listen_to(&s.cursor->events.motion, &s.motion, cursor_motion);
 	listen_to(&s.cursor->events.motion_absolute, &s.motion_absolute, cursor_motion_absolute);
 	listen_to(&s.cursor->events.button, &s.button, cursor_button);
@@ -977,6 +1046,19 @@ int64_t vl_dispatch(Event *out, size_t cap) {
 	return n;
 }
 
+// While locked, nothing but the lock screen is there to be seen or hit.
+void update_layers(void) {
+	struct { struct wlr_scene_node *node; bool on; } layers[] = {
+		{ &s.back_layer->node, true }, { &s.bottom_layer->node, true }, { &s.window_layer->node, !s.overview },
+		{ &s.bar->node, true }, { &s.ui_layer[0]->node, true }, { &s.preview_layer->node, s.overview },
+		{ &s.ui_layer[1]->node, true }, { &s.top_layer->node, true }, { &s.full_layer->node, !s.overview },
+		{ &s.overlay_layer->node, true }, { &s.popup_layer->node, true },
+	};
+	for (size_t i = 0; i < sizeof layers / sizeof *layers; i++)
+		wlr_scene_node_set_enabled(layers[i].node, layers[i].on && !s.locked);
+	wlr_scene_node_set_enabled(&s.lock_layer->node, s.locked);
+}
+
 static void run_command(const Command *c) {
 	struct window *w;
 	struct output *o;
@@ -1008,8 +1090,7 @@ static void run_command(const Command *c) {
 		return;
 	case Command_Overview:
 		s.overview = c->payload.Overview.on;
-		wlr_scene_node_set_enabled(&s.window_layer->node, !s.overview);
-		wlr_scene_node_set_enabled(&s.full_layer->node, !s.overview);
+		update_layers();
 		wl_list_for_each(w, &s.windows, link) {
 			wlr_scene_node_set_enabled(&w->own.popups->node, !s.overview);
 			w->dirty = true; // It may wait for a frame from before.
@@ -1020,7 +1101,6 @@ static void run_command(const Command *c) {
 		s.ui_pressed = false;
 		if (!s.overview) typing_leave_overview();
 		refocus();
-		wlr_scene_node_set_enabled(&s.preview_layer->node, s.overview);
 		return;
 	case Command_Preview:
 		if (!(w = find_window(c->payload.Preview.id))) return;
@@ -1062,7 +1142,7 @@ static void run_command(const Command *c) {
 		return;
 	case Command_Render:
 		if (!(o = find_output(c->payload.Render.output))) return;
-		wlr_scene_output_commit(o->scene, NULL);
+		if (wlr_scene_output_commit(o->scene, NULL)) lock_rendered(o);
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		wlr_scene_output_send_frame_done(o->scene, &now);
@@ -1115,6 +1195,20 @@ void spawn(const char *command, int socket) {
 
 void vl_spawn(const char *command) { spawn(command, -1); }
 
+// Starts a program over a connection that we know to be its own. It exits when that is closed.
+struct wl_client *spawn_trusted(const char *command) {
+	int fds[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) < 0) {
+		wlr_log_errno(WLR_ERROR, "Cannot connect %s", command);
+		return NULL;
+	}
+	struct wl_client *client = wl_client_create(s.display, fds[0]);
+	if (client) spawn(command, fds[1]);
+	else close(fds[0]);
+	close(fds[1]);
+	return client;
+}
+
 static void stop_listening(struct wl_listener *l) {
 	if (l->notify) wl_list_remove(&l->link);
 }
@@ -1127,22 +1221,25 @@ void vl_close(void) {
 		stop_listening(&s.new_output);
 		stop_listening(&s.new_input);
 		stop_listening(&s.new_panel);
-		struct wl_listener *rest[] = { &s.new_popup, &s.new_surface, &s.motion, &s.motion_absolute, &s.button,
+		struct wl_listener *rest[] = { &s.new_popup, &s.new_surface, &s.new_inhibitor, &s.motion, &s.motion_absolute, &s.button,
 			&s.axis, &s.cursor_frame, &s.set_cursor, &s.set_shape, &s.set_selection, &s.set_primary, &s.grab_end,
 			&s.session_active };
 		for (size_t i = 0; i < sizeof rest / sizeof *rest; i++) stop_listening(rest[i]);
 		gamepads_close();
 		touch_close();
 		typing_close();
+		lock_close();
 		if (s.xcursors) wlr_xcursor_manager_destroy(s.xcursors);
 		if (s.cursor) wlr_cursor_destroy(s.cursor);
 		struct output *o; // These outlive the scene, as the backend owns them.
 		if (s.scene) wl_list_for_each(o, &s.outputs, link) output_close_ui(o);
 		if (s.scene) wlr_scene_node_destroy(&s.scene->tree.node);
+		s.scene = NULL;
 		if (s.allocator) wlr_allocator_destroy(s.allocator);
 		if (s.renderer) wlr_renderer_destroy(s.renderer);
 		if (s.backend) wlr_backend_destroy(s.backend);
 		if (s.ticker) wl_event_source_remove(s.ticker);
+		if (s.inhibitor_gone) wl_event_source_remove(s.inhibitor_gone);
 		if (s.sigint) wl_event_source_remove(s.sigint);
 		if (s.sigterm) wl_event_source_remove(s.sigterm);
 		wl_display_destroy(s.display);

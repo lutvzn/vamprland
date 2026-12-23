@@ -35,6 +35,7 @@ struct output {
 	size_t rank; // Place in the configuration file.
 	struct wlr_box box; // In the layout, as last reported.
 	bool reported;
+	int hidden_frames; // Rendered since the session was locked.
 	struct wlr_box area; // What panels leave, relative to the output.
 	struct wlr_scene_tree *ui[2]; // Below and above the previews.
 	struct slot *slots[2];
@@ -74,9 +75,13 @@ struct state {
 	// Bottom to top. The panels of the layers top and overlay stay visible in the overview.
 	struct wlr_scene_tree *back_layer, *bottom_layer, *window_layer;
 	struct wlr_scene_tree *ui_layer[2], *preview_layer; // The previews are between the other two.
-	struct wlr_scene_tree *top_layer, *full_layer, *overlay_layer, *popup_layer;
+	struct wlr_scene_tree *top_layer, *full_layer, *overlay_layer, *popup_layer, *lock_layer;
 	struct wlr_scene_rect *bar;
-	bool overview;
+	bool overview, locked;
+	struct wlr_idle_notifier_v1 *idle;
+	struct wlr_idle_inhibit_manager_v1 *inhibitors;
+	struct wl_event_source *inhibitor_gone;
+	struct wl_listener new_inhibitor;
 	struct wl_event_source *ticker;
 	bool ticking;
 	double scrolled; // Towards the next step, in the overview.
@@ -125,6 +130,9 @@ struct hit hit_at(double x, double y);
 void set_capabilities(void);
 void keyboard_add(struct wlr_keyboard *keyboard);
 void spawn(const char *command, int socket);
+struct wl_client *spawn_trusted(const char *command);
+void update_layers(void);
+void activity(void);
 void pointer_nudge(double dx, double dy);
 void add_popup(struct wlr_xdg_popup *xdg, struct wlr_scene_tree *parent);
 void refocus(void);
@@ -140,7 +148,16 @@ void ui_item(const Command *c);
 void ui_items(struct output *o, uint32_t below, uint32_t above);
 void ui_close(void);
 
+// lock.c
+bool lock_open(void);
+void lock_close(void);
+struct wlr_surface *lock_focus(void);
+void lock_rendered(struct output *o);
+void lock_confirm(void);
+void lock_resize(struct output *o);
+
 // touch.c
+void touch_cancel(void);
 bool touch_open(void);
 void touch_close(void);
 bool touch_present(void);
