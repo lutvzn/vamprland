@@ -115,12 +115,13 @@ priv fn find_icon(name: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// The file names of all entries, by which to tell that something was installed or removed.
-pub fn entry_names(dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
+/// When something was last installed or removed, for each directory that exists.
+pub fn entry_times(dirs: Vec<str>) -> Vec<(str, std.time.Timestamp)> needs { std.sys.Fs } {
+    let out: Vec<(str, std.time.Timestamp)> = []
     for dir in dirs {
-        let files = try { std.sys.Fs.list("${dir}/applications")? } catch { std.sys.IoError { .. } => continue }
-        for f in files { out.push("${dir}/${f.name}") }
+        // The dot follows a link to the directory.
+        let found = try { std.sys.Fs.stat("${dir}/applications/.")? } catch { std.sys.IoError { .. } => continue }
+        out.push((dir.clone(), found.modified))
     }
     out
 }

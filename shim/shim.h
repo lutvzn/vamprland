@@ -78,6 +78,9 @@ struct state {
 	struct wlr_scene_tree *top_layer, *full_layer, *overlay_layer, *popup_layer, *lock_layer;
 	struct wlr_scene_rect *bar;
 	bool overview, locked;
+	// Until the first frame of the overview is complete, its layers are off. Otherwise the scene works out what is
+	// visible again after every single change, which takes most of a frame.
+	bool filling;
 	struct wlr_idle_notifier_v1 *idle;
 	struct wlr_security_context_manager_v1 *sandboxes;
 	struct wlr_idle_inhibit_manager_v1 *inhibitors;
@@ -148,6 +151,7 @@ struct wlr_surface *panels_focus(void);
 // ui.c
 void ui_item(const Command *c);
 void ui_items(struct output *o, uint32_t below, uint32_t above);
+void ui_open(void);
 void ui_close(void);
 
 // lock.c

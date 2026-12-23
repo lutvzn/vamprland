@@ -157,3 +157,28 @@ and connects to us instead.
 **Sharing often stalls in the virtual machine**: in about 4 of 5 attempts, the GStreamer test client gets one
 frame and then the portal runs out of buffers. Sway 1.12 does the same there, so it is not specific to
 vamprland, but the cause is unknown. Sharing from a real browser is untested, and so is a real game.
+
+## Performance (step 8)
+
+20 terminals, 19 of them printing 10 times a second and one 60 times, on a headless 1920x1080 output at
+120 Hz. CPU time per frame, from the frame event to the end of the commit, with the median / 99% / longest:
+
+| | Intel | NVIDIA |
+|---|---|---|
+| Windows updating | 0.4 / 0.8 / 1.0 ms | 0.6 / 1.8 / 5.7 ms |
+| Scrolling through all of them | 1.8 / 2.8 / 5.0 ms | 2.3 / 7.4 / 11.5 ms |
+| Opening and closing the overview | 0.7 / 5.5 / 12.3 ms | 0.7 / 6.6 / 18.5 ms |
+| Overview open | 0.8 / 1.2 / 4.5 ms | 0.7 / 2.1 / 5.7 ms |
+
+On Intel, which drives the laptop's own screen, the GPU needs at most 6.8 ms. One frame of about 1,850 missed
+8.33 ms: the first time that the overview opened. On NVIDIA a few frames did, and up to 5 in a run missed
+16.67 ms, mostly while taking in new content from the terminals. Its GPU times could not be read.
+
+Opening the overview used to cost 9 to 12 ms every time, and 30 ms the first time. It listed all desktop entries,
+loaded the font, and had the scene work out what is visible after each of a hundred changes.
+
+- **Idle**: 20 still windows cause no frames and no CPU use in 5 seconds.
+- **Growth**: 160 overview changes and 160 windows opened and closed leave memory, GPU memory (Intel) and open
+  files where they were.
+
+Still to do: the same on a real display, and **a normal workday with suspend and resume**.

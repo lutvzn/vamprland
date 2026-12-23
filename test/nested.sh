@@ -314,6 +314,13 @@ overview() {
     xdotool key Return
     wait_for "the app from the grid" test -e "$tmp/terminal"
     echo "search and the app grid work"
+    app newcomer Newcomer "touch $tmp/newcomer"
+    xdotool key alt+o
+    sleep 0.3
+    xdotool type --delay 20 newc
+    sleep 0.3
+    xdotool key Return
+    wait_for "an app that was installed just now" test -e "$tmp/newcomer"
 
     # The corner of the second preview.
     xdotool key alt+o

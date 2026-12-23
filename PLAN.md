@@ -4,7 +4,7 @@ A scrolling Wayland compositor written in [Blood](https://github.com/anomalyco/b
 keyboard, mouse, touch and gamepad. It behaves like niri and has a GNOME-like overview with a dash
 and app search.
 
-Status: steps 0 to 7 are done. [PROTOTYPES.md](PROTOTYPES.md) has what was measured;
+Status: steps 0 to 7 are done, and step 8 is measured but still needs its workday. [PROTOTYPES.md](PROTOTYPES.md) has what was measured;
 Steam Input, real controllers and external monitors were skipped and are still untested. See
 [README.md](README.md) to build, run and test it.
 

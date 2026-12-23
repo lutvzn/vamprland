@@ -82,7 +82,7 @@ pub fn main() -> u8 {
         shell.button = match config.overview_button { "left" => .Some(.Left), "right" => .Some(.Right), _ => .None }
         vamprland.shim.Shim.text(vamprland.shell.HINT, c"Type to search")
         let dirs = data_dirs()
-        let known = vamprland.shell.entry_names(dirs)
+        let known = vamprland.shell.entry_times(dirs)
         load_apps(mut shell, dirs)
         let query = ""
 
@@ -98,10 +98,10 @@ pub fn main() -> u8 {
             }
             if shell.stale {
                 shell.stale = false
-                let names = vamprland.shell.entry_names(dirs)
+                let times = vamprland.shell.entry_times(dirs)
                 // shortcut: reads all entries again, which takes a moment, but only after a change.
-                if names != known {
-                    known = names
+                if times != known {
+                    known = times
                     load_apps(mut shell, dirs)
                 }
             }

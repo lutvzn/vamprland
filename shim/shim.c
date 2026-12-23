@@ -1050,6 +1050,7 @@ bool vl_open(const Binding *bindings, size_t count) {
 	setenv("WAYLAND_DISPLAY", socket, true);
 	wlr_log(WLR_INFO, "Running on %s", socket);
 	x11_open();
+	ui_open();
 	return true;
 }
 
@@ -1072,8 +1073,8 @@ int64_t vl_dispatch(Event *out, size_t cap) {
 void update_layers(void) {
 	struct { struct wlr_scene_node *node; bool on; } layers[] = {
 		{ &s.back_layer->node, true }, { &s.bottom_layer->node, true }, { &s.window_layer->node, !s.overview },
-		{ &s.bar->node, true }, { &s.ui_layer[0]->node, true }, { &s.preview_layer->node, s.overview },
-		{ &s.ui_layer[1]->node, true }, { &s.top_layer->node, true }, { &s.full_layer->node, !s.overview },
+		{ &s.bar->node, true }, { &s.ui_layer[0]->node, !s.filling }, { &s.preview_layer->node, s.overview && !s.filling },
+		{ &s.ui_layer[1]->node, !s.filling }, { &s.top_layer->node, true }, { &s.full_layer->node, !s.overview },
 		{ &s.overlay_layer->node, true }, { &s.popup_layer->node, true },
 	};
 	for (size_t i = 0; i < sizeof layers / sizeof *layers; i++)
@@ -1112,6 +1113,7 @@ static void run_command(const Command *c) {
 		return;
 	case Command_Overview:
 		s.overview = c->payload.Overview.on;
+		s.filling = s.overview;
 		update_layers();
 		wl_list_for_each(w, &s.windows, link) {
 			wlr_scene_node_set_enabled(&w->own.popups->node, !s.overview);
@@ -1164,6 +1166,10 @@ static void run_command(const Command *c) {
 		return;
 	case Command_Render:
 		if (!(o = find_output(c->payload.Render.output))) return;
+		if (s.filling) {
+			s.filling = false;
+			update_layers();
+		}
 		if (wlr_scene_output_commit(o->scene, NULL)) lock_rendered(o);
 		struct timespec now;
 		clock_gettime(CLOCK_MONOTONIC, &now);

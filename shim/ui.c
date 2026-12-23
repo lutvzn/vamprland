@@ -364,6 +364,15 @@ void ui_items(struct output *o, uint32_t below, uint32_t above) {
 	if (below && u.postponed) wlr_output_schedule_frame(o->wlr);
 }
 
+// Loads the font, which takes longer than a frame.
+void ui_open(void) {
+	cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 100, 30);
+	cairo_t *c = cairo_create(surface);
+	write_text(c, "Type to search", 0, 0, 100, 30, 14, false);
+	cairo_destroy(c);
+	cairo_surface_destroy(surface);
+}
+
 void ui_close(void) {
 	for (size_t i = 0; i < u.count; i++) {
 		free(u.texts[i].string);
