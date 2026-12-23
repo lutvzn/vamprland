@@ -1,6 +1,7 @@
 // wlroots side of the compositor. Callbacks only queue events; Blood decides, and answers with commands.
 #define _GNU_SOURCE
 #define WLR_USE_UNSTABLE
+#include <fcntl.h>
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -24,6 +25,8 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
+#include <wlr/types/wlr_ext_image_capture_source_v1.h>
+#include <wlr/types/wlr_ext_image_copy_capture_v1.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_idle_inhibit_v1.h>
 #include <wlr/types/wlr_idle_notify_v1.h>
@@ -34,10 +37,13 @@
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
 #include <wlr/util/log.h>
@@ -181,6 +187,8 @@ static void output_destroy(struct wl_listener *l, void *data) {
 	struct output *o = wl_container_of(l, o, destroy);
 	push((Event){ .tag = Event_OutputRemoved, .payload.OutputRemoved = { o->id } });
 	wl_list_remove(&o->link);
+	// First, or a window that comes into view as the rest goes would enter an output that is no more.
+	if (s.scene) wlr_scene_output_destroy(o->scene);
 	panels_close(o);
 	output_close_ui(o);
 	wl_list_remove(&o->frame.link);
@@ -636,7 +644,7 @@ struct hit hit_at(double x, double y) {
 }
 
 // Tells clients where the pointer is, after it or a window moved.
-static void point(uint32_t time) {
+static void point_at(uint32_t time) {
 	struct wlr_seat_pointer_state *state = &s.seat->pointer_state;
 	if (state->button_count > 0 && state->focused_surface && !wlr_seat_pointer_has_grab(s.seat)) {
 		// While dragging, as in selecting text, the surface keeps the pointer even outside of it.
@@ -656,6 +664,11 @@ static void point(uint32_t time) {
 	wlr_seat_pointer_notify_motion(s.seat, time, hit.sx, hit.sy);
 }
 
+static void point(uint32_t time) {
+	point_at(time);
+	update_constraint();
+}
+
 static uint32_t now_msec(void) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -666,14 +679,14 @@ static void cursor_motion(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_motion_event *e = data;
 	activity();
 	s.touched = false;
-	wlr_cursor_move(s.cursor, &e->pointer->base, e->delta_x, e->delta_y);
+	pointer_move(&e->pointer->base, e->time_msec, e->delta_x, e->delta_y, e->unaccel_dx, e->unaccel_dy);
 	point(e->time_msec);
 }
 
 static void cursor_motion_absolute(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_motion_absolute_event *e = data;
 	activity();
-	wlr_cursor_warp_absolute(s.cursor, &e->pointer->base, e->x, e->y);
+	pointer_move_to(&e->pointer->base, e->time_msec, e->x, e->y);
 	point(e->time_msec);
 }
 
@@ -725,7 +738,7 @@ void pointer_nudge(double dx, double dy) {
 		s.pointers++;
 		set_capabilities();
 	}
-	wlr_cursor_move(s.cursor, NULL, dx, dy);
+	pointer_move(NULL, now_msec(), dx, dy, dx, dy);
 	point(now_msec());
 	wlr_seat_pointer_notify_frame(s.seat);
 }
@@ -909,11 +922,12 @@ void refocus(void) {
 	if (!surface && w) surface = w->xdg->base->surface;
 	if (!surface) {
 		wlr_seat_keyboard_notify_clear_focus(s.seat);
-		return;
+	} else {
+		struct wlr_keyboard *kb = wlr_seat_get_keyboard(s.seat);
+		wlr_seat_keyboard_notify_enter(s.seat, surface,
+			kb ? kb->keycodes : NULL, kb ? kb->num_keycodes : 0, kb ? &kb->modifiers : NULL);
 	}
-	struct wlr_keyboard *kb = wlr_seat_get_keyboard(s.seat);
-	wlr_seat_keyboard_notify_enter(s.seat, surface,
-		kb ? kb->keycodes : NULL, kb ? kb->num_keycodes : 0, kb ? &kb->modifiers : NULL);
+	update_constraint();
 }
 
 static void focus(uint64_t id) {
@@ -985,6 +999,12 @@ bool vl_open(const Binding *bindings, size_t count) {
 			!(s.idle = wlr_idle_notifier_v1_create(s.display)) ||
 			!(s.inhibitors = wlr_idle_inhibit_v1_create(s.display)) ||
 			!(s.inhibitor_gone = wl_event_loop_add_timer(s.loop, after_inhibitor, NULL)) ||
+			!wlr_xdg_output_manager_v1_create(s.display, s.layout) ||
+			// Two ways to capture the screen, as programs are moving from the first to the second.
+			!wlr_screencopy_manager_v1_create(s.display) ||
+			!wlr_ext_image_copy_capture_manager_v1_create(s.display, 1) ||
+			!wlr_ext_output_image_capture_source_manager_v1_create(s.display, 1) ||
+			!(s.sandboxes = wlr_security_context_manager_v1_create(s.display)) ||
 			!wlr_viewporter_create(s.display) || !wlr_fractional_scale_manager_v1_create(s.display, 1) ||
 			!(s.back_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.bottom_layer = wlr_scene_tree_create(&s.scene->tree)) ||
@@ -999,7 +1019,8 @@ bool vl_open(const Binding *bindings, size_t count) {
 			!(s.popup_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.lock_layer = wlr_scene_tree_create(&s.scene->tree)) || !panels_open() || !lock_open() ||
 			!(s.cursor = wlr_cursor_create()) || !(s.xcursors = wlr_xcursor_manager_create(NULL, 24)) ||
-			!(s.seat = wlr_seat_create(s.display, "seat0")) || !touch_open() || !typing_open())
+			!(s.seat = wlr_seat_create(s.display, "seat0")) || !touch_open() || !typing_open() ||
+			!pointer_open())
 		return false;
 	listen_to(&shell->events.new_toplevel, &s.new_toplevel, new_toplevel);
 	listen_to(&shell->events.new_popup, &s.new_popup, new_popup);
@@ -1028,6 +1049,7 @@ bool vl_open(const Binding *bindings, size_t count) {
 	// Only for clients: our own backend has already connected to the outer compositor.
 	setenv("WAYLAND_DISPLAY", socket, true);
 	wlr_log(WLR_INFO, "Running on %s", socket);
+	x11_open();
 	return true;
 }
 
@@ -1166,7 +1188,7 @@ bool vl_watch_gamepads(void) {
 }
 
 // With a socket, the command gets that connection instead of an ordinary one.
-void spawn(const char *command, int socket) {
+void spawn(const char *command, int socket, int keep) {
 	pid_t pid = fork();
 	if (pid < 0) {
 		wlr_log_errno(WLR_ERROR, "Cannot start %s", command);
@@ -1180,6 +1202,7 @@ void spawn(const char *command, int socket) {
 		signal(SIGPIPE, SIG_DFL);
 		setsid();
 		if (fork() == 0) {
+			if (keep >= 0) fcntl(keep, F_SETFD, 0);
 			if (socket >= 0) {
 				char number[16];
 				snprintf(number, sizeof number, "%d", dup(socket)); // The copy survives exec.
@@ -1193,17 +1216,17 @@ void spawn(const char *command, int socket) {
 	waitpid(pid, NULL, 0);
 }
 
-void vl_spawn(const char *command) { spawn(command, -1); }
+void vl_spawn(const char *command) { spawn(command, -1, -1); }
 
 // Starts a program over a connection that we know to be its own. It exits when that is closed.
-struct wl_client *spawn_trusted(const char *command) {
+struct wl_client *spawn_trusted(const char *command, int keep) {
 	int fds[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) < 0) {
 		wlr_log_errno(WLR_ERROR, "Cannot connect %s", command);
 		return NULL;
 	}
 	struct wl_client *client = wl_client_create(s.display, fds[0]);
-	if (client) spawn(command, fds[1]);
+	if (client) spawn(command, fds[1], keep);
 	else close(fds[0]);
 	close(fds[1]);
 	return client;
@@ -1229,6 +1252,8 @@ void vl_close(void) {
 		touch_close();
 		typing_close();
 		lock_close();
+		pointer_close();
+		x11_close();
 		if (s.xcursors) wlr_xcursor_manager_destroy(s.xcursors);
 		if (s.cursor) wlr_cursor_destroy(s.cursor);
 		struct output *o; // These outlive the scene, as the backend owns them.

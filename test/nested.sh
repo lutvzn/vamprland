@@ -10,7 +10,7 @@ if [ $# = 0 ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     declare -A jobs
-    for name in basics scrolling fullscreen dialog firefox overview panels typing lock monitors; do
+    for name in basics scrolling fullscreen dialog firefox overview panels typing lock x11 monitors; do
         "$0" "$name" >"$logs/$name" 2>&1 &
         jobs[$name]=$!
     done
@@ -453,6 +453,46 @@ lock() {
     echo "the lock screen holds"
     kill -TERM "$vl"
     clean_exit
+}
+
+x11() {
+    mkdir -p "$tmp/.config/vamprland"
+    # One after the other, so that the X11 one is on the right.
+    cat >"$tmp/.config/vamprland/config.toml" <<TOML
+startup = ["GDK_BACKEND=wayland python3 test/clip.py wayland 0000ff $tmp/one"]
+terminal = "GDK_BACKEND=x11 python3 test/clip.py x11 ff0000 $tmp/two"
+TOML
+    start
+    wait_for "the Wayland app" pixel_is 200,400 0000FF
+    ! grep -q "Starting xwayland" "$tmp/log" || fail "it did not wait for an X11 app"
+    xdotool key alt+Return
+    wait_for "the X11 app" pixel_is 700,400 FF0000
+    expect_bar "512 512" "under the X11 app"
+    copied() { # FILE TEXT
+        rm -f "$1"
+        xdotool key v
+        sleep 0.2
+        [ "$(cat "$1" 2>/dev/null)" = "$2" ]
+    }
+    xdotool key c alt+Left
+    expect_bar "0 512" "under the Wayland app"
+    wait_for "the text from X11" copied "$tmp/one" "from x11 on X11Display"
+    xdotool key c alt+Right
+    expect_bar "512 512" "under the X11 app again"
+    wait_for "the text from Wayland" copied "$tmp/two" "from wayland on GdkWaylandDisplay"
+    echo "copying works in both directions"
+    # It starts again for the next app after a crash.
+    local display
+    display=$(sed -n 's/.*X11 apps can use :\([0-9]*\)$/\1/p' "$tmp/log")
+    pkill -9 -u "$(id -u)" -f "^xwayland-satellite :$display "
+    expect_bar "0 512" "without the X11 app"
+    sleep 1.2
+    xdotool key alt+Return
+    wait_for "an X11 app after the crash" pixel_is 700,400 FF0000
+    xdotool key alt+Escape
+    clean_exit
+    [ ! -e "/tmp/.X$display-lock" ] && [ ! -e "/tmp/.X11-unix/X$display" ] || fail "left X display $display behind"
+    echo "X11 apps start again after a crash of their server"
 }
 
 foots() { pgrep -fc "^foot .*--app-id=$app_id"; }

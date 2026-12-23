@@ -4,7 +4,7 @@ A scrolling Wayland compositor written in [Blood](https://github.com/anomalyco/b
 keyboard, mouse, touch and gamepad. It behaves like niri and has a GNOME-like overview with a dash
 and app search.
 
-Status: steps 0 to 6 are done. [PROTOTYPES.md](PROTOTYPES.md) has what was measured;
+Status: steps 0 to 7 are done. [PROTOTYPES.md](PROTOTYPES.md) has what was measured;
 Steam Input, real controllers and external monitors were skipped and are still untested. See
 [README.md](README.md) to build, run and test it.
 
@@ -130,7 +130,7 @@ real session separately. Keep niri as the daily session until step 8 passes.
 | 4. Overview (done) | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
 | 5. Input (done) | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |
 | 6. Session (done) | Panels, secure locking, login session | Log in, reserve panel space, pass the lock checks below and log out cleanly |
-| 7. Compatibility | X11 apps and screen sharing | Run an X11 app, copy between it and a Wayland app, start and stop a portal-based screen share |
+| 7. Compatibility (done) | X11 apps and screen sharing | Run an X11 app, copy between it and a Wayland app, start and stop a portal-based screen share |
 | 8. Daily use | Performance, stability, hardware testing | Meet the agreed performance targets and complete a normal workday including suspend/resume without a compositor crash |
 
 If step 0 fails, revisit the Blood/C integration before building more. A compositor crash can
@@ -163,7 +163,7 @@ close every connected app. Test with disposable clients until the session is rel
   Kill the locker, attach a monitor and suspend/resume while locked. The desktop must stay
   hidden and locked throughout. Verify a trusted locker can recover the session.
 - **Step 7:** [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite#wayland-protocols)
-  requires `xdg-shell` and `wp_viewporter`. Start it before X11 clients and set `DISPLAY`.
+  requires `xdg-shell` and `wp_viewporter`. We own the X11 socket, set `DISPLAY`, and start it for the first X11 client.
   Test relative pointer and pointer constraints in a game. For sharing, choose a capture
   protocol supported by the desktop portal backend and verify the PipeWire stream.
 

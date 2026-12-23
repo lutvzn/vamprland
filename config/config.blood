@@ -18,6 +18,8 @@ pub struct Config {
     pub keyboard: str,
     /// Starts the lock screen.
     pub lock: str,
+    /// Runs X11 apps.
+    pub x11: str,
     /// Commands to run at the start, instead of the terminal.
     pub startup: Vec<str>,
     /// Where touchscreens get a button for the overview: "left", "right" or "none".
@@ -33,7 +35,7 @@ pub struct Config {
 }
 
 pub fn Config.new() -> Config {
-    Config { terminal: "foot", gamepad: [], animation_ms: 250, keyboard: "wvkbd-mobintl", lock: "swaylock", startup: [], overview_button: "right", pinned: [], outputs: [], keys: [], problems: [] }
+    Config { terminal: "foot", gamepad: [], animation_ms: 250, keyboard: "wvkbd-mobintl", lock: "swaylock", x11: "xwayland-satellite", startup: [], overview_button: "right", pinned: [], outputs: [], keys: [], problems: [] }
 }
 
 priv fn number(v: toml.Value) -> Option<f64> {
@@ -119,6 +121,8 @@ pub fn parse(text: str) -> Config {
             c.keyboard = x.clone()
         } else if e.key == "lock" && e.value is .Str(x) {
             c.lock = x.clone()
+        } else if e.key == "x11" && e.value is .Str(x) {
+            c.x11 = x.clone()
         } else if e.key == "startup" && e.value is .Array(items) {
             for item in items {
                 if item is .Str(x) { c.startup.push(x.clone()) } else { c.problems.push("startup: needs a list of commands") }

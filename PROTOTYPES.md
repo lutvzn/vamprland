@@ -139,3 +139,21 @@ Tested in a virtual machine with swaylock, a session under systemd, and sanitize
 
 After a full sleep, the virtual graphics card lost its contents and stayed black, with errors from its driver.
 So **real suspend on the laptop is untested**, as are login screens and Waybar.
+
+## X11 apps, games and screen sharing (step 7)
+
+| Check | Result |
+|---|---|
+| Copy between an X11 and a Wayland app (nested) | Works in both directions |
+| Kill the X11 server (nested) | The next X11 app starts a new one |
+| Raw mouse movement, SDL on Wayland and on X11 (virtual machine) | 3000 of 3000 pixels arrive, far past the edge |
+| Keep the pointer in a window, change the focus, let go | It stays, and is free again |
+| Share the screen through the portal | The stream follows the screen, shows the lock screen when locked, stops and starts again |
+| A client inside a security context, as Flatpak uses | Cannot see the capture, panel or lock protocols |
+
+xwayland-satellite cannot use a connection that we hand it in `WAYLAND_SOCKET`: Xwayland inherits the variable
+and connects to us instead.
+
+**Sharing often stalls in the virtual machine**: in about 4 of 5 attempts, the GStreamer test client gets one
+frame and then the portal runs out of buffers. Sway 1.12 does the same there, so it is not specific to
+vamprland, but the cause is unknown. Sharing from a real browser is untested, and so is a real game.

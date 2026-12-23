@@ -7,7 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["vl_*"]
         linux: Link {
-            c_sources: ["shim.c", "gamepad.c", "lock.c", "panels.c", "touch.c", "typing.c", "ui.c"]
+            c_sources: ["shim.c", "gamepad.c", "lock.c", "pointer.c", "x11.c", "panels.c", "touch.c", "typing.c", "ui.c"]
             c_flags: [
                 "-std=c11",
                 "-Wall",
@@ -25,7 +25,7 @@ Package {
                 "-I/usr/include/glib-2.0",
             ]
             libs: [
-                "wlroots-0.20", "wayland-server", "xkbcommon", "udev", "m",
+                "wlroots-0.20", "wayland-server", "xkbcommon", "pixman-1", "udev", "m",
                 "pangocairo-1.0", "pango-1.0", "cairo", "rsvg-2", "gobject-2.0", "glib-2.0",
             ]
         }

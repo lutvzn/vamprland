@@ -63,6 +63,7 @@ pub fn main() -> u8 {
         for o in config.outputs { vamprland.shim.Shim.configure_output(std.ffi.CStr.from_str(o.name) ?? c"", o.scale) }
         vamprland.shim.Shim.configure_keyboard(std.ffi.CStr.from_str(config.keyboard) ?? c"")
         vamprland.shim.Shim.configure_lock(std.ffi.CStr.from_str(config.lock) ?? c"")
+        vamprland.shim.Shim.configure_x11(std.ffi.CStr.from_str(config.x11) ?? c"")
         if !vamprland.shim.Shim.open(bindings(config.keys)) { return 1 }
         if std.sys.Env.var("VAMPRLAND_READY") is .Some(command) {
             vamprland.shim.Shim.spawn(std.ffi.CStr.from_str(command) ?? c"true")

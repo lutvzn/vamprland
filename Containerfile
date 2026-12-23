@@ -3,7 +3,7 @@ FROM registry.fedoraproject.org/fedora-toolbox:45
 # Xvfb, xdotool, ImageMagick, GTK and Firefox are only for test/nested.sh.
 RUN dnf -y install clang lld compiler-rt pkgconf-pkg-config wlroots-devel wayland-devel \
         wayland-protocols-devel libxkbcommon-devel libdrm-devel pixman-devel systemd-devel \
-        pango-devel cairo-devel librsvg2-devel gtk-layer-shell wtype swaylock \
+        pango-devel cairo-devel librsvg2-devel gtk-layer-shell wtype swaylock xwayland-satellite \
         foot zsh gdb xorg-x11-server-Xvfb xdotool ImageMagick python3-gobject gtk3 firefox \
         mesa-dri-drivers dejavu-sans-mono-fonts && dnf clean all
 RUN set -e; cd /tmp; \

@@ -15,6 +15,8 @@ pub extern service Shim {
     /// Before `open`: the command that starts a lock screen.
     fn configure_lock(command: std.ffi.CStr) -> () = "vl_configure_lock"
     fn lock() -> () = "vl_lock"
+    /// Before `open`: the command that runs X11 apps, as xwayland-satellite does.
+    fn configure_x11(command: std.ffi.CStr) -> () = "vl_configure_x11"
     fn toggle_keyboard() -> () = "vl_toggle_keyboard"
     fn submit(commands: [vamprland.core.Command]) -> () = "vl_submit"
     /// Gives the overview a text or the path of an image, by which items can refer to it.

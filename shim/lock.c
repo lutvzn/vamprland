@@ -42,7 +42,7 @@ static void client_destroy(struct wl_listener *l, void *data) {
 
 static void start_locker(void) {
 	if (k.client || !k.command || !*k.command) return;
-	if (!(k.client = spawn_trusted(k.command))) return;
+	if (!(k.client = spawn_trusted(k.command, -1))) return;
 	k.client_destroy.notify = client_destroy;
 	wl_client_add_destroy_listener(k.client, &k.client_destroy);
 }

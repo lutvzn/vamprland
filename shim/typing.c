@@ -6,6 +6,7 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_input_method_v2.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/types/wlr_text_input_v3.h>
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include "shim.h"
@@ -41,7 +42,7 @@ static void client_destroy(struct wl_listener *l, void *data) {
 
 static void show(bool automatic) {
 	if (k.client || !k.command || !*k.command) return;
-	if (!(k.client = spawn_trusted(k.command))) return;
+	if (!(k.client = spawn_trusted(k.command, -1))) return;
 	k.client_destroy.notify = client_destroy;
 	wl_client_add_destroy_listener(k.client, &k.client_destroy);
 	k.automatic = automatic;
@@ -64,6 +65,14 @@ void vl_toggle_keyboard(void) {
 
 static bool allowed(const struct wl_client *client, const struct wl_global *global, void *data) {
 	if (!k.keyboards || !k.methods) return true;
+	// A sandbox such as Flatpak only gets what an app needs, and not, say, what is on the screen.
+	if (s.sandboxes && wlr_security_context_manager_v1_lookup_client(s.sandboxes, client)) {
+		static const char *const kept[] = { "zwlr_", "ext_session_lock", "ext_image_", "ext_output_image_",
+			"wp_security_context" };
+		const char *name = wl_global_get_interface(global)->name;
+		for (size_t i = 0; i < sizeof kept / sizeof *kept; i++)
+			if (strncmp(name, kept[i], strlen(kept[i])) == 0) return false;
+	}
 	return (global != k.keyboards->global && global != k.methods->global) || (k.client && client == k.client);
 }
 

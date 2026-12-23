@@ -79,6 +79,7 @@ struct state {
 	struct wlr_scene_rect *bar;
 	bool overview, locked;
 	struct wlr_idle_notifier_v1 *idle;
+	struct wlr_security_context_manager_v1 *sandboxes;
 	struct wlr_idle_inhibit_manager_v1 *inhibitors;
 	struct wl_event_source *inhibitor_gone;
 	struct wl_listener new_inhibitor;
@@ -129,8 +130,9 @@ struct output *output_under_cursor(void);
 struct hit hit_at(double x, double y);
 void set_capabilities(void);
 void keyboard_add(struct wlr_keyboard *keyboard);
-void spawn(const char *command, int socket);
-struct wl_client *spawn_trusted(const char *command);
+void spawn(const char *command, int socket, int keep);
+// "keep" is a file descriptor that the program gets as well, under the same number, or -1.
+struct wl_client *spawn_trusted(const char *command, int keep);
 void update_layers(void);
 void activity(void);
 void pointer_nudge(double dx, double dy);
@@ -155,6 +157,17 @@ struct wlr_surface *lock_focus(void);
 void lock_rendered(struct output *o);
 void lock_confirm(void);
 void lock_resize(struct output *o);
+
+// pointer.c
+bool pointer_open(void);
+void pointer_close(void);
+void update_constraint(void);
+void pointer_move(struct wlr_input_device *device, uint32_t time, double dx, double dy, double raw_x, double raw_y);
+void pointer_move_to(struct wlr_input_device *device, uint32_t time, double x, double y);
+
+// x11.c
+void x11_open(void);
+void x11_close(void);
 
 // touch.c
 void touch_cancel(void);

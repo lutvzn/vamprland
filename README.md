@@ -105,6 +105,19 @@ this to `startup` below:
 swayidle -w timeout 300 'swaylock -f' before-sleep 'swaylock -f'
 ```
 
+## X11 apps and sharing the screen
+
+X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite) if it is installed.
+It starts with the first X11 app.
+
+Sharing the screen from a browser or a video call needs PipeWire, `xdg-desktop-portal`,
+`xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk`, and a session that was started from the login screen.
+Install `slurp` too: it asks which monitor to share, and without a program like that the portal shares one
+without asking. Only whole monitors can be shared, not single windows.
+
+Any program outside a sandbox can record the screen, as in other compositors of this kind. Flatpak apps have
+to go through the portal.
+
 ## Configure
 
 vamprland reads `~/.config/vamprland/config.toml` when it starts. Everything in it is optional. A mistake
@@ -115,6 +128,7 @@ terminal = "foot"       # what startup and Alt+Return run
 animation-ms = 250      # 0 turns animations off
 startup = ["waybar"]    # commands to run at the start, instead of the terminal
 lock = "swaylock"
+x11 = "xwayland-satellite"    # "" for no X11 apps
 keyboard = "wvkbd-mobintl"   # starts the on-screen keyboard; "" for none
 overview-button = "right"    # or "left" or "none"; only shows with a touchscreen
 pinned = ["firefox"]    # always in the dash: names of .desktop files without the ending
