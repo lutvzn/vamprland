@@ -3,6 +3,10 @@ namespace vamprland.input
 
 /// evdev button codes. C reports sticks, triggers and D-pad axes as buttons too.
 const SOUTH: u32 = 0x130
+const EAST: u32 = 0x131
+/// Named as on an Xbox controller.
+const X: u32 = 0x133
+const Y: u32 = 0x134
 const TL: u32 = 0x136
 const TR: u32 = 0x137
 const TL2: u32 = 0x138
@@ -14,6 +18,8 @@ const UP: u32 = 0x220
 const DOWN: u32 = 0x221
 const LEFT: u32 = 0x222
 const RIGHT: u32 = 0x223
+/// Not a real button: C reports it when EAST was held for a while.
+const HELD_EAST: u32 = 0x300
 
 @derive(Copy, Eq, Show)
 pub struct Press { pub pad: u64, pub code: u32 }
@@ -24,9 +30,14 @@ pub struct Pads {
     /// The controller that navigates the overview, or 0.
     pub owner: u64,
     pub held: Vec<Press>,
+    /// The right stick moved the pointer after anything else was selected, so SOUTH clicks.
+    pub pointing: bool,
+    pub clicking: bool,
+    /// EAST went down in the overview, and letting go of it goes back.
+    pub back: bool,
 }
 
-pub fn Pads.new() -> Pads { Pads { opener: [], owner: 0, held: [] } }
+pub fn Pads.new() -> Pads { Pads { opener: [], owner: 0, held: [], pointing: false, clicking: false, back: false } }
 
 /// Reads the `gamepad` setting.
 pub fn opener(setting: str) -> Option<Vec<u32>> {
@@ -39,13 +50,17 @@ pub fn Pads.holds(p: Pads, pad: u64, code: u32) -> bool { p.held.contains(Press 
 
 pub fn Pads.unplug(mut p: Pads, pad: u64) {
     p.held.retain { h => h.pad != pad }
-    if p.owner == pad { p.owner = 0 }
+    if p.owner == pad { p.owner = 0; p.back = false; p.pointing = false }
 }
 
 /// While the overview is closed, only the opener does anything: the rest belongs to games.
 pub fn Pads.button(mut p: Pads, pad: u64, code: u32, down: bool, overview: bool) -> Option<Action> {
     if !down {
         p.held.retain { h => h != Press { pad, code } }
+        if code == EAST && p.back && pad == p.owner {
+            p.back = false
+            if overview { return .Some(.Back) }
+        }
         return .None
     }
     if !p.holds(pad, code) { p.held.push(Press { pad, code }) }
@@ -55,19 +70,32 @@ pub fn Pads.button(mut p: Pads, pad: u64, code: u32, down: bool, overview: bool)
         return .Some(.Overview)
     }
     if !overview { return .None }
-    let action: Action = match code {
+    let moving = p.holds(pad, X)
+    let action: Option<Action> = .Some(match code {
         SOUTH => .OpenSelection,
-        LEFT => .NavLeft,
-        RIGHT => .NavRight,
-        UP => .NavUp,
-        DOWN => .NavDown,
+        LEFT => if moving { .MoveLeft } else { .NavLeft },
+        RIGHT => if moving { .MoveRight } else { .NavRight },
+        UP => if moving { .MoveToWorkspaceUp } else { .NavUp },
+        DOWN => if moving { .MoveToWorkspaceDown } else { .NavDown },
+        Y => .CycleWidth,
         TL => .FocusLeft,
         TR => .FocusRight,
         TL2 => .WorkspaceUp,
         TR2 => .WorkspaceDown,
+        EAST => {
+            if p.owner == 0 { p.owner = pad }
+            p.back = p.owner == pad
+            return .None
+        }
+        HELD_EAST => {
+            // Only if it went down in the overview.
+            if !p.back { return .None }
+            p.back = false
+            .CloseWindow
+        }
         _ => return .None,
-    }
+    })
     // If something else opened the overview, the first controller to navigate takes it over.
     if p.owner == 0 { p.owner = pad }
-    if p.owner == pad { .Some(action) } else { .None }
+    if p.owner == pad { action } else { .None }
 }

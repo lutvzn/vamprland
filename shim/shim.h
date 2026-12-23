@@ -5,6 +5,8 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/util/box.h>
+#include <wlr/types/wlr_input_device.h>
+#include <wlr/types/wlr_xdg_shell.h>
 #include "abi.h"
 
 // Every output shows its own region of the scene, so that a column which has scrolled off one monitor does
@@ -82,6 +84,9 @@ struct state {
 	struct wlr_seat *seat;
 	struct xkb_context *xkb;
 	struct wl_list outputs, windows, panels;
+	uint64_t ui_output; // Where a press on our own user interface started.
+	bool ui_pressed; // With the mouse.
+	bool touched; // The last input came from a touchscreen.
 	struct panel *clicked; // A panel that got the keyboard with a click.
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *xcursors;
@@ -101,12 +106,26 @@ struct state {
 
 extern struct state s;
 
+// What is at a point of the layout.
+struct hit {
+	struct output *output;
+	struct owner *owner; // NULL for the background and for what we draw ourselves.
+	bool ui; // Something that we draw and that takes clicks.
+	struct wlr_surface *surface;
+	double sx, sy;
+};
+
 void push(Event event);
 void *must_alloc(size_t size);
 void listen_to(struct wl_signal *signal, struct wl_listener *listener, wl_notify_func_t notify);
 struct output *find_output(uint64_t id);
 struct window *find_window(uint64_t id);
 struct output *output_under_cursor(void);
+struct hit hit_at(double x, double y);
+void set_capabilities(void);
+void keyboard_add(struct wlr_keyboard *keyboard);
+void spawn(const char *command, int socket);
+void pointer_nudge(double dx, double dy);
 void add_popup(struct wlr_xdg_popup *xdg, struct wlr_scene_tree *parent);
 void refocus(void);
 
@@ -120,6 +139,18 @@ struct wlr_surface *panels_focus(void);
 void ui_item(const Command *c);
 void ui_items(struct output *o, uint32_t below, uint32_t above);
 void ui_close(void);
+
+// touch.c
+bool touch_open(void);
+void touch_close(void);
+bool touch_present(void);
+void touch_add(struct wlr_input_device *device);
+void touch_map(void);
+
+// typing.c
+bool typing_open(void);
+void typing_close(void);
+void typing_leave_overview(void);
 
 // gamepad.c
 bool gamepads_open(struct wl_event_loop *loop);

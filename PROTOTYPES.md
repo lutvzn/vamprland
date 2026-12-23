@@ -1,6 +1,7 @@
-# Step 1.5 results
+# Results on hardware and in virtual machines
 
-Measured in December 2026 with wlroots 0.20.2. [PLAN.md](PLAN.md) has the questions these answer.
+Measured in December 2026 with wlroots 0.20.2. [PLAN.md](PLAN.md) has the questions these answer. Unless
+it says otherwise, a section is about step 1.5.
 
 | Question | Decision | Still open |
 |---|---|---|
@@ -107,3 +108,17 @@ Not tested: a monitor on each GPU. Step 3 added multiple monitors, but was only 
 Nested testing and the virtual machine had both hidden that the console matters. kmscon, which some
 systems run instead of a plain console, draws to the screen itself, and its logins run on a pseudo-terminal instead of the console.
 `run.sh` detects that and says how to get a plain console. It saves the log to `build/session.log`.
+
+## Input (step 5)
+
+Tested in a virtual machine with a virtual touchscreen, touchpad and Xbox controller, with and without
+sanitizers. Each did everything alone: open the overview, start an app from the grid, search with an on-screen
+keyboard, switch, move and close windows, and leave. Afterwards the app got touches and the game got buttons
+again.
+
+- A third finger cancels the touch that an app already saw.
+- The controller types with the right stick as a pointer, as on-screen keyboards rarely support a D-pad.
+- The on-screen keyboard was a stand-in with the same protocols. **wvkbd itself is untested**, as Fedora does
+  not package it.
+- X and Y are those of an Xbox controller. Others may report them the other way round.
+- Real touchscreens, touchpads and controllers are untested.

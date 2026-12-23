@@ -5,13 +5,21 @@ namespace vamprland.shell
 pub const QUERY: u64 = 1
 pub const HINT: u64 = 2
 
+const GAP: i32 = 12
 const CELL: i32 = 128
+/// How far a finger may slip during a tap, and has to go to throw a window away.
+const SLIP: i32 = 12
+const TOSS: i32 = 80
+/// The button that opens the overview.
+const BUTTON: i32 = 56
 /// Nothing is smaller than this, so that fingers can hit it.
 const TOUCH: i32 = 44
 const ICON: i32 = 64
 
 @derive(Copy, Eq, Show)
 pub enum Pick {
+    /// The search field, which has the button for the on-screen keyboard.
+    Search,
     /// The focused window.
     Windows,
     /// One past the last entry is the button for the grid.
@@ -33,11 +41,51 @@ pub struct Shell {
     /// Set when it opens: the list of apps may be old.
     pub stale: bool,
     pub launches: Vec<App>,
+    /// Someone wants the on-screen keyboard to appear or go.
+    pub keyboard: bool,
+    pub press: Option<Press>,
+    /// Shows a button that opens the overview, on the left or right.
+    pub button: Option<Side>,
+    pub touchscreen: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Right }
+
+@derive(Copy, Eq, Show)
+pub enum Drag {
+    /// Not far enough to be one.
+    None,
+    /// Moves a window to another place.
+    Card,
+    /// Throws a window away.
+    Toss,
+    Width,
+    Scroll,
+    /// It means nothing.
+    Lost,
+}
+
+/// A mouse button or a finger that is down.
+@derive(Copy, Show)
+pub struct Press {
+    pub target: Target,
+    pub output: u64,
+    pub x: i32,
+    pub y: i32,
+    pub dx: i32,
+    pub dy: i32,
+    pub touch: bool,
+    pub drag: Drag,
+    /// For `Width`: how wide the window was, and pixels of it per pixel of its preview.
+    pub width: f64,
+    pub scale: f64,
 }
 
 pub fn Shell.new() -> Shell {
     Shell {
         apps: [], pinned: [], query: "", grid: false, pick: .Windows, top: 0, shown: [], stale: false, launches: [],
+        keyboard: false, press: .None, button: .Some(.Right), touchscreen: false,
     }
 }
 
@@ -46,7 +94,9 @@ pub fn Shell.new() -> Shell {
 pub struct Entry { pub app: Option<u64>, pub windows: Vec<u64> }
 
 @derive(Copy, Eq, Show)
-pub enum Target { Nothing, Window { id: u64 }, Close { id: u64 }, Space { at: u64 }, Dash { at: u64 }, App { at: u64 } }
+pub enum Target {
+    Nothing, Overview, Search, Grip { id: u64 }, Window { id: u64 }, Close { id: u64 }, Space { at: u64 }, Dash { at: u64 }, App { at: u64 },
+}
 
 @derive(Copy, Eq, Show)
 pub struct Thing {
@@ -123,6 +173,9 @@ pub fn Shell.things(sh: Shell, s: vamprland.core.State, mon: u64) -> Vec<Thing> 
             if !(s.spot(s.root(p.0)) is .Some(at) && at.space == m.active) { continue }
             out.push(Thing { window: p.0, ..thing(r.x, r.y + r.h + 4, r.w, vamprland.core.TITLE_H, .Title, .Window { id: p.0 }) })
             if r.w >= 2 * TOUCH { out.push(thing(r.x + r.w - TOUCH, r.y, TOUCH, TOUCH, .Close, .Close { id: p.0 })) }
+            if r.w >= 2 * TOUCH && r.h >= 4 * TOUCH && s.spot(p.0).is_some() {
+                out.push(thing(r.x + r.w - TOUCH / 2, r.y + r.h / 2 - TOUCH, TOUCH, 2 * TOUCH, .Grip, .Grip { id: p.0 }))
+            }
         }
     }
     if lists {
@@ -143,8 +196,8 @@ pub fn Shell.things(sh: Shell, s: vamprland.core.State, mon: u64) -> Vec<Thing> 
     if !current { return out }
     let search_w = std.num.min(480i32, stage.w - 32)
     let text = if sh.query.is_empty() { HINT } else { QUERY }
-    let search = thing(stage.x + (stage.w - search_w) / 2, m.area.y + 16, search_w, 48, .Search, .Nothing)
-    out.push(Thing { text, selected: !sh.query.is_empty(), ..search })
+    let search = thing(stage.x + (stage.w - search_w) / 2, m.area.y + 16, search_w, 48, .Search, .Search)
+    out.push(Thing { text, selected: !sh.query.is_empty() || sh.pick == .Search, ..search })
 
     let entries = sh.dash(s)
     let count = entries.len().to_i32() + 1
@@ -169,6 +222,15 @@ pub fn Shell.things(sh: Shell, s: vamprland.core.State, mon: u64) -> Vec<Thing> 
     let button = thing(x + step * last.to_i32() + (step - std.num.min(ICON, step)) / 2, y + 8, std.num.min(ICON, step), ICON, .Grid, .Dash { at: last })
     out.push(Thing { selected: sh.pick == .Dash { at: last }, ..button })
     out
+}
+
+/// The button that opens the overview, while that is closed.
+pub fn Shell.opener(sh: Shell, m: vamprland.core.Monitor) -> Option<Thing> {
+    let .Some(side) = sh.button else { return .None }
+    if !sh.touchscreen { return .None }
+    let x = if side == .Left { m.area.x + GAP } else { m.area.x + m.area.w - BUTTON - GAP }
+    let y = m.area.y + m.area.h - vamprland.core.BAR_H - BUTTON - GAP
+    .Some(thing(x, y, BUTTON, BUTTON, .Button, .Overview))
 }
 
 /// What a click or tap lands on.
@@ -240,7 +302,9 @@ priv fn Shell.launch(mut sh: Shell, mut s: vamprland.core.State, app: u64, mut o
 
 priv fn Shell.open(mut sh: Shell, mut s: vamprland.core.State, target: Target, mut out: Vec<vamprland.core.Command>) {
     match target {
-        .Nothing => {}
+        .Nothing | .Grip { .. } => {}
+        .Overview => vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out)
+        .Search => { sh.keyboard = true }
         .Window { id } => vamprland.core.step(mut s, .WindowClicked { id }, mut out)
         .Close { id } => out.push(.Close { id })
         .Space { at } => {
@@ -288,6 +352,7 @@ priv fn Shell.nav(mut sh: Shell, mut s: vamprland.core.State, action: vamprland.
                 vamprland.core.step(mut s, .Pressed { action: .Overview }, mut out)
                 return
             }
+            .Search => .Search,
             .Dash { at } => .Dash { at },
             .App { at } => .App { at },
         }
@@ -295,9 +360,16 @@ priv fn Shell.nav(mut sh: Shell, mut s: vamprland.core.State, action: vamprland.
         return
     }
     match sh.pick {
+        .Search => {
+            if action == .NavDown { sh.pick = if sh.lists() { .App { at: sh.top * cols } } else { .Windows } }
+        }
         .Windows => {
             let m = s.monitors[s.current].clone()
             let ws = m.spaces[m.active].clone()
+            if action == .NavUp && (ws.columns.is_empty() || ws.columns[ws.col].row == 0) {
+                sh.pick = .Search
+                return
+            }
             let more = !ws.columns.is_empty() && ws.columns[ws.col].row + 1 < ws.columns[ws.col].windows.len()
             let move_to: Option<vamprland.input.Action> = match action {
                 .NavLeft => .Some(.FocusLeft),
@@ -320,7 +392,7 @@ priv fn Shell.nav(mut sh: Shell, mut s: vamprland.core.State, action: vamprland.
             let n = sh.shown.len()
             if action == .NavLeft && at > 0 { sh.pick = .App { at: at - 1 } }
             if action == .NavRight && at + 1 < n { sh.pick = .App { at: at + 1 } }
-            if action == .NavUp && at >= cols { sh.pick = .App { at: at - cols } }
+            if action == .NavUp { sh.pick = if at >= cols { .App { at: at - cols } } else { .Search } }
             if action == .NavDown {
                 sh.pick = if at + cols < n { .App { at: at + cols } }
                     else if n > 0 && at / cols < (n - 1) / cols { .App { at: n - 1 } }
@@ -381,7 +453,7 @@ priv fn Shell.settle(mut sh: Shell, s: vamprland.core.State) {
     let cols = columns(stage)
     let rows = std.num.max(1i32, stage.h / CELL).to_u64()
     match sh.pick {
-        .Windows => {}
+        .Windows | .Search => {}
         .Dash { at } => { sh.pick = .Dash { at: std.num.min(at, sh.dash(s).len()) } }
         .App { at } => {
             if !sh.lists() {
@@ -409,48 +481,197 @@ priv fn Shell.scroll(mut sh: Shell, mut s: vamprland.core.State, steps: i32, mut
     if steps > 0 && at + cols < n { sh.pick = .App { at: at + cols } }
 }
 
-/// Like the `step` of core, which it wraps: the overview gets its input first.
-pub fn step(mut sh: Shell, mut s: vamprland.core.State, event: vamprland.core.Event, mut out: Vec<vamprland.core.Command>) {
-    let was = s.overview
-    if was && event is .UiKey { sym, ch } {
-        sh.key(mut s, sym, ch, mut out)
-    } else if was && event is .UiClicked { output, x, y } {
-        if s.monitors.find_index({ m => m.id == output }) is .Some(mon) {
-            let target = sh.hit(s, mon, x, y)
-            if mon != s.current {
-                sh.reset()
-                s.covered = false
-                vamprland.core.step(mut s, .OutputClicked { id: output }, mut out)
-            }
-            sh.open(mut s, target, mut out)
-        }
-    } else if was && event is .UiScrolled { steps, .. } {
-        sh.scroll(mut s, steps, mut out)
+// --- Pressing and dragging
+
+/// Tells core that the shell changed something.
+priv fn touch_up(mut s: vamprland.core.State, mut out: Vec<vamprland.core.Command>) {
+    vamprland.core.step(mut s, .OutputClicked { id: s.monitors[s.current].id }, mut out)
+}
+
+priv fn Shell.down(mut sh: Shell, mut s: vamprland.core.State, output: u64, x: i32, y: i32, touch: bool, mut out: Vec<vamprland.core.Command>) {
+    let .Some(mon) = s.monitors.find_index { m => m.id == output } else { return }
+    let target: Target = if s.overview {
+        sh.hit(s, mon, x, y)
+    } else if sh.opener(s.monitors[mon]) is .Some(b) && x >= b.rect.x && x < b.rect.x + b.rect.w && y >= b.rect.y && y < b.rect.y + b.rect.h {
+        .Overview
     } else {
-        vamprland.core.step(mut s, event, mut out)
+        .Nothing
+    }
+    if s.overview && mon != s.current {
+        sh.reset()
+        s.covered = false
+        vamprland.core.step(mut s, .OutputClicked { id: output }, mut out)
+    }
+    if target == .Overview && mon != s.current { vamprland.core.step(mut s, .OutputClicked { id: output }, mut out) }
+    sh.press = .Some(Press { target, output, x, y, dx: 0, dy: 0, touch, drag: .None, width: 0.0, scale: 1.0 })
+}
+
+/// What a press turns into once it has moved far enough, or was held.
+priv fn Shell.start(mut sh: Shell, mut s: vamprland.core.State, mut p: Press, held: bool, mut out: Vec<vamprland.core.Command>) {
+    p.drag = match p.target {
+        .Window { id } => {
+            let up = p.dy < 0 && 0 - p.dy > std.num.max(p.dx, 0 - p.dx)
+            // Dialogs stay with their windows.
+            if p.touch && !held { if up { .Toss } else { .Lost } } else if s.spot(id).is_some() { .Card } else { .Lost }
+        }
+        .Grip { id } => {
+            if s.window(id) is .Some(w) {
+                p.width = w.w.to_f64()
+                for r in s.previews(s.current) { if r.0 == id { p.scale = w.w.to_f64() / r.1.w.to_f64() } }
+            }
+            .Width
+        }
+        .App { .. } => if held { .Lost } else { .Scroll },
+        _ => if sh.lists() && !held { .Scroll } else { .Lost },
+    }
+    let id = match p.target { .Window { id } | .Grip { id } => id, _ => 0 }
+    if id != 0 && p.drag != .Lost {
+        s.pick(id)
+        sh.pick = .Windows
+        touch_up(mut s, mut out)
+    }
+}
+
+priv fn Shell.moved(mut sh: Shell, mut s: vamprland.core.State, x: i32, y: i32, mut out: Vec<vamprland.core.Command>) {
+    let .Some(p) = sh.press else { return }
+    p.dx = x - p.x
+    p.dy = y - p.y
+    if p.drag == .None {
+        if std.num.max(std.num.max(p.dx, 0 - p.dx), std.num.max(p.dy, 0 - p.dy)) <= SLIP { return }
+        sh.start(mut s, mut p, false, mut out)
+    }
+    match p.drag {
+        .Card => { if p.target is .Window { id } { s.lift = .Some((id, p.dx, p.dy)) } }
+        .Toss => { if p.target is .Window { id } { s.lift = .Some((id, 0, std.num.min(0i32, p.dy))) } }
+        .Width => { if p.target is .Grip { id } && s.spot(id) is .Some(at) {
+            let want = (p.width + p.dx.to_f64() * p.scale) / s.monitors[at.mon].area.w.to_f64()
+            // Halfway between one-third, one-half, two-thirds and the full width.
+            let width: u64 = if want < 0.417 { 0 } else if want < 0.583 { 1 } else if want < 0.833 { 2 } else { 3 }
+            if s.monitors[at.mon].spaces[at.space].columns[at.col].width != width {
+                s.monitors[at.mon].spaces[at.space].columns[at.col].width = width
+                touch_up(mut s, mut out)
+            }
+        } }
+        .Scroll => {
+            // A row at a time, from where the last one was.
+            if p.dy >= CELL || 0 - p.dy >= CELL {
+                sh.scroll(mut s, if p.dy < 0 { 1 } else { -1 }, mut out)
+                p.y = y
+                p.dy = 0
+            }
+        }
+        .None | .Lost => {}
+    }
+    sh.press = .Some(p)
+}
+
+/// Lets go of a window: on another workspace, or between other columns.
+priv fn Shell.drop(mut sh: Shell, mut s: vamprland.core.State, id: u64, x: i32, y: i32, mut out: Vec<vamprland.core.Command>) {
+    let .Some(at) = s.spot(id) else { return }
+    let m = s.monitors[at.mon].clone()
+    if s.is_fullscreen(id) { return }
+    for i in 0..m.spaces.len() {
+        let b = m.space_box(i)
+        if i == at.space || y < b.y || y >= b.y + b.h { continue }
+        for _ in 0..(if i > at.space { i - at.space } else { at.space - i }) {
+            let action: vamprland.input.Action = if i > at.space { .MoveToWorkspaceDown } else { .MoveToWorkspaceUp }
+            vamprland.core.step(mut s, .Pressed { action }, mut out)
+        }
+        return
+    }
+    let to: u64 = 0
+    for p in s.previews(at.mon) {
+        // The first window of every other column stands for it.
+        let first = s.spot(p.0)
+        if first is .Some(o) && o.space == at.space && o.col != at.col && o.row == 0 && p.1.x + p.1.w / 2 < x { to += 1 }
+    }
+    for _ in 0..(if to > at.col { to - at.col } else { at.col - to }) {
+        let action: vamprland.input.Action = if to > at.col { .MoveRight } else { .MoveLeft }
+        vamprland.core.step(mut s, .Pressed { action }, mut out)
+    }
+}
+
+priv fn Shell.up(mut sh: Shell, mut s: vamprland.core.State, mut out: Vec<vamprland.core.Command>) {
+    let .Some(p) = sh.press else { return }
+    sh.press = .None
+    s.lift = .None
+    // Monitors and workspaces can go while something is held.
+    if p.output != s.monitors[s.current].id { return }
+    if p.target is .Space { at } && at >= s.monitors[s.current].spaces.len() { return }
+    match p.drag {
+        .None => {
+            // A click on the search field is no reason for an on-screen keyboard.
+            if p.target != .Search || p.touch || s.pads.clicking { sh.open(mut s, p.target, mut out) }
+        }
+        .Card => { if p.target is .Window { id } { sh.drop(mut s, id, p.x + p.dx, p.y + p.dy, mut out) } }
+        .Toss => { if p.target is .Window { id } && 0 - p.dy >= TOSS { out.push(.Close { id }) } }
+        .Width | .Scroll | .Lost => {}
+    }
+}
+
+/// Like the `step` of core, which it wraps: the overview gets its input first.
+pub fn step(mut sh: Shell, mut s: vamprland.core.State, input: vamprland.core.Event, mut out: Vec<vamprland.core.Command>) {
+    let was = s.overview
+    let event = input
+    // As an action, so that it is the same as one from the keyboard.
+    if input is .PadButton { id, code, down } {
+        if vamprland.core.pad_action(mut s, id, code, down, mut out) is .Some(action) { event = .Pressed { action } } else { return }
+    }
+    match event {
+        .UiKey { sym, ch } => { if was { sh.key(mut s, sym, ch, mut out) } }
+        .UiDown { output, x, y, touch } => sh.down(mut s, output, x, y, touch, mut out)
+        .UiMoved { x, y } => sh.moved(mut s, x, y, mut out)
+        .UiHeld => {
+            if sh.press is .Some(p) && p.drag == .None && p.target is .Window { id } {
+                sh.start(mut s, mut p, true, mut out)
+                // Lifts it a little, to show that it can move now.
+                if p.drag == .Card { s.lift = .Some((id, 0, 0 - SLIP)) }
+                sh.press = .Some(p)
+            }
+        }
+        .UiUp => sh.up(mut s, mut out)
+        .UiCancelled => {
+            sh.press = .None
+            s.lift = .None
+        }
+        .UiScrolled { steps, .. } => { if was { sh.scroll(mut s, steps, mut out) } }
+        .Touchscreen { on } => {
+            sh.touchscreen = on
+            for m in s.monitors { if m.id != 0 { out.push(.Schedule { output: m.id }) } }
+        }
+        _ => vamprland.core.step(mut s, event, mut out)
     }
     if s.asked is .Some(action) {
         s.asked = .None
-        sh.nav(mut s, action, mut out)
+        if action == .Keyboard {
+            sh.keyboard = true
+        } else if action == .Back {
+            sh.key(mut s, 0xff1b, 0, mut out)
+        } else {
+            sh.nav(mut s, action, mut out)
+        }
     }
-    if !s.overview {
+    if s.overview {
+        if !was {
+            sh.reset()
+            sh.stale = true
+            sh.press = .None
+        }
+        // These act on windows, so show them.
+        if event is .Pressed(.FocusLeft) | .Pressed(.FocusRight) | .Pressed(.MoveLeft) | .Pressed(.MoveRight) { sh.reset() }
+        sh.settle(s)
+        s.covered = sh.lists()
+    } else {
         s.covered = false
-        return
+        s.lift = .None
+        if was { sh.press = .None }
     }
-    if !was {
-        sh.reset()
-        sh.stale = true
-    }
-    // These act on windows, so show them.
-    if event is .Pressed(.FocusLeft) | .Pressed(.FocusRight) { sh.reset() }
-    sh.settle(s)
-    s.covered = sh.lists()
     if event is .Frame { output, .. } {
         // Core has just asked to render, so slip in before that.
         let render = out.pop() ?? .Render { output }
         if s.monitors.find_index({ m => m.id == output }) is .Some(mon) { sh.draw(s, mon, mut out) }
         out.push(render)
-    } else {
+    } else if s.overview {
         for m in s.monitors { if m.id != 0 { out.push(.Schedule { output: m.id }) } }
     }
 }
@@ -459,7 +680,13 @@ priv fn Shell.draw(sh: Shell, s: vamprland.core.State, mon: u64, mut out: Vec<va
     let output = s.monitors[mon].id
     let low: u32 = 0
     let high: u32 = 0
-    for t in sh.things(s, mon) {
+    let things: Vec<Thing> = []
+    if s.overview {
+        things = sh.things(s, mon)
+    } else if sh.opener(s.monitors[mon]) is .Some(b) {
+        things.push(b)
+    }
+    for t in things {
         let slot = if below(t.style) { low } else { high }
         if below(t.style) { low += 1 } else { high += 1 }
         let r = t.rect

@@ -54,6 +54,35 @@ running apps. Type to search for an app, and press Enter to start it. The last b
 apps. Arrow keys select, Enter opens, and Escape goes back one step. Everything also works with clicks, and
 the wheel changes workspace.
 
+Drag a window to move it to another place or workspace, and drag the handle on its right edge to change its
+width.
+
+| Touch | Action |
+|---|---|
+| Tap the round button, or swipe up with 4 fingers | Open the overview; 4 fingers down close it |
+| Swipe sideways with 3 fingers | Change column |
+| Swipe up or down with 3 fingers | Change workspace |
+| In the overview: tap | Open a window or app |
+| Hold a window, then drag | Move it |
+| Throw a window up | Close it |
+| Tap the search field | Show or hide the on-screen keyboard |
+
+The swipes also work on a touchpad.
+
+| Controller, if turned on | Action |
+|---|---|
+| Guide, or Select+Start | Open or close the overview; the rest only works there |
+| D-pad or left stick, A | Select, open |
+| B | Back; hold it to close the window |
+| LB/RB, LT/RT | Change column, change workspace |
+| X with the D-pad | Move the column |
+| Y | Change the width |
+| Right stick, A | Point and click, such as on the on-screen keyboard |
+
+The on-screen keyboard is a separate program, such as [wvkbd](https://github.com/jjsullivan5196/wvkbd). It
+appears when you tap a text field, or with the action `keyboard`. Only the program that vamprland itself
+starts may type into other apps.
+
 Panels, wallpapers and launchers that use wlr-layer-shell work, such as Waybar and fuzzel.
 
 ## Configure
@@ -64,6 +93,8 @@ is reported on the terminal and only costs the setting that it is in.
 ```toml
 terminal = "foot"       # what startup and Alt+Return run
 animation-ms = 250      # 0 turns animations off
+keyboard = "wvkbd-mobintl"   # starts the on-screen keyboard; "" for none
+overview-button = "right"    # or "left" or "none"; only shows with a touchscreen
 pinned = ["firefox"]    # always in the dash: names of .desktop files without the ending
 gamepad = "guide"       # or "select+start": opens the overview; without it controllers are ignored
 
@@ -87,7 +118,7 @@ log. Keys use their [XKB names](https://xkbcommon.org/doc/current/xkbcommon-keys
 
 `terminal`, `close-window`, `quit`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-left`,
 `move-right`, `stack-in`, `stack-out`, `cycle-width`, `fullscreen`, `overview`, `open-selection`,
-`nav-left`, `nav-right`, `nav-up`, `nav-down`, `workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
+`nav-left`, `nav-right`, `nav-up`, `nav-down`, `back`, `keyboard`, `workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
 `focus-monitor-left`, `focus-monitor-right`, `move-to-monitor-left`, `move-to-monitor-right`, and
 `create-output`, which adds a monitor when nested, for testing.
 

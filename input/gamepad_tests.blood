@@ -51,6 +51,26 @@ test "unplugging forgets what was held" {
     assert p.held.is_empty() && p.button(1, START, true, false).is_none()
 }
 
+test "B goes back, or closes a window when held" {
+    let p = guide()
+    let _ = tap(mut p, 1, GUIDE, false)
+    assert p.button(1, EAST, true, true).is_none() && p.button(1, EAST, false, true) == .Some(.Back)
+    assert p.button(1, EAST, true, true).is_none() && p.button(1, HELD_EAST, true, true) == .Some(.CloseWindow)
+    assert p.button(1, HELD_EAST, false, true).is_none() && p.button(1, EAST, false, true).is_none()
+    // Held on the way in, it still belongs to the game.
+    let _ = p.button(1, EAST, true, false)
+    assert p.button(1, HELD_EAST, true, true).is_none() && p.button(1, EAST, false, true).is_none()
+}
+
+test "X with the D-pad moves columns" {
+    let p = guide()
+    let _ = tap(mut p, 1, GUIDE, false)
+    assert p.button(1, X, true, true).is_none()
+    assert tap(mut p, 1, LEFT, true) == .Some(.MoveLeft) && tap(mut p, 1, DOWN, true) == .Some(.MoveToWorkspaceDown)
+    let _ = p.button(1, X, false, true)
+    assert tap(mut p, 1, LEFT, true) == .Some(.NavLeft) && tap(mut p, 1, Y, true) == .Some(.CycleWidth)
+}
+
 test "settings" {
     assert opener("guide") == .Some([GUIDE]) && opener("").is_none()
 }

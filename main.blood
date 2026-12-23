@@ -61,6 +61,7 @@ pub fn main() -> u8 {
         let terminal = std.ffi.CStr.from_str(terminal_command) ?? c"foot"
         defer vamprland.shim.Shim.close()
         for o in config.outputs { vamprland.shim.Shim.configure_output(std.ffi.CStr.from_str(o.name) ?? c"", o.scale) }
+        vamprland.shim.Shim.configure_keyboard(std.ffi.CStr.from_str(config.keyboard) ?? c"")
         if !vamprland.shim.Shim.open(bindings(config.keys)) { return 1 }
         vamprland.shim.Shim.spawn(terminal)
 
@@ -72,6 +73,7 @@ pub fn main() -> u8 {
         }
         let shell = vamprland.shell.Shell.new()
         shell.pinned = config.pinned.clone()
+        shell.button = match config.overview_button { "left" => .Some(.Left), "right" => .Some(.Right), _ => .None }
         vamprland.shim.Shim.text(vamprland.shell.HINT, c"Type to search")
         let dirs = data_dirs()
         let known = vamprland.shell.entry_names(dirs)
@@ -105,6 +107,10 @@ pub fn main() -> u8 {
                 vamprland.shim.Shim.spawn(std.ffi.CStr.from_str(command) ?? c"true")
             }
             shell.launches.clear()
+            if shell.keyboard {
+                shell.keyboard = false
+                vamprland.shim.Shim.toggle_keyboard()
+            }
             vamprland.shim.Shim.submit(commands)
             commands.clear()
         }

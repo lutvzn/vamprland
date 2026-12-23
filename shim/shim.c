@@ -3,6 +3,7 @@
 #define WLR_USE_UNSTABLE
 #include <math.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -217,6 +218,7 @@ static void new_output(struct wl_listener *l, void *data) {
 	listen_to(&wlr->events.destroy, &o->destroy, output_destroy);
 	wlr_log(WLR_INFO, "Output %s: %dx%d at scale %.2f", wlr->name, wlr->width, wlr->height, wlr->scale);
 	arrange_outputs();
+	touch_map();
 }
 
 static void create_output(struct wlr_backend *backend, void *data) {
@@ -553,22 +555,25 @@ struct output *output_under_cursor(void) {
 	return wlr ? wlr->data : NULL;
 }
 
-static struct owner *owner_under_cursor(struct wlr_surface **surface, double *sx, double *sy) {
-	*surface = NULL;
-	struct output *o = output_under_cursor();
-	if (!o) return NULL;
+struct hit hit_at(double x, double y) {
+	struct hit hit = { 0 };
+	struct wlr_output *wlr = wlr_output_layout_output_at(s.layout, x, y);
+	struct output *o = hit.output = wlr ? wlr->data : NULL;
+	if (!o) return hit;
 	struct wlr_scene_node *node = wlr_scene_node_at(&s.scene->tree.node,
-		s.cursor->x - o->box.x + o->scene->x, s.cursor->y - o->box.y + o->scene->y, sx, sy);
-	if (!node) return NULL;
+		x - o->box.x + o->scene->x, y - o->box.y + o->scene->y, &hit.sx, &hit.sy);
+	if (!node) return hit;
 	if (node->type == WLR_SCENE_NODE_BUFFER) {
 		struct wlr_scene_surface *scene_surface =
 			wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node));
-		if (scene_surface) *surface = scene_surface->surface;
+		if (scene_surface) hit.surface = scene_surface->surface;
 	}
+	hit.ui = node->parent == o->ui[1];
 	// The node itself can carry other data, so start at its parent.
 	struct wlr_scene_tree *tree = node->parent;
 	while (tree && !tree->node.data) tree = tree->node.parent;
-	return tree ? tree->node.data : NULL;
+	hit.owner = tree ? tree->node.data : NULL;
+	return hit;
 }
 
 // Tells clients where the pointer is, after it or a window moved.
@@ -579,16 +584,17 @@ static void point(uint32_t time) {
 		wlr_seat_pointer_notify_motion(s.seat, time, s.cursor->x - s.drag_x, s.cursor->y - s.drag_y);
 		return;
 	}
-	struct wlr_surface *surface;
-	double sx, sy;
-	owner_under_cursor(&surface, &sx, &sy);
-	if (!surface) {
+	struct output *o = find_output(s.ui_output);
+	if (s.ui_pressed && o) push((Event){ .tag = Event_UiMoved,
+		.payload.UiMoved = { floor(s.cursor->x - o->box.x), floor(s.cursor->y - o->box.y) } });
+	struct hit hit = hit_at(s.cursor->x, s.cursor->y);
+	if (!hit.surface || s.ui_pressed) {
 		wlr_cursor_set_xcursor(s.cursor, s.xcursors, "default");
 		wlr_seat_pointer_notify_clear_focus(s.seat);
 		return;
 	}
-	wlr_seat_pointer_notify_enter(s.seat, surface, sx, sy);
-	wlr_seat_pointer_notify_motion(s.seat, time, sx, sy);
+	wlr_seat_pointer_notify_enter(s.seat, hit.surface, hit.sx, hit.sy);
+	wlr_seat_pointer_notify_motion(s.seat, time, hit.sx, hit.sy);
 }
 
 static uint32_t now_msec(void) {
@@ -599,6 +605,7 @@ static uint32_t now_msec(void) {
 
 static void cursor_motion(struct wl_listener *l, void *data) {
 	const struct wlr_pointer_motion_event *e = data;
+	s.touched = false;
 	wlr_cursor_move(s.cursor, &e->pointer->base, e->delta_x, e->delta_y);
 	point(e->time_msec);
 }
@@ -609,28 +616,56 @@ static void cursor_motion_absolute(struct wl_listener *l, void *data) {
 	point(e->time_msec);
 }
 
-static void cursor_button(struct wl_listener *l, void *data) {
-	const struct wlr_pointer_button_event *e = data;
-	if (e->state == WL_POINTER_BUTTON_STATE_PRESSED) {
-		struct wlr_surface *surface;
-		double sx = 0, sy = 0;
-		struct owner *owner = owner_under_cursor(&surface, &sx, &sy);
-		struct output *o = output_under_cursor();
-		s.clicked = owner && owner->panel ? (struct panel *)owner : NULL;
+static void press_button(uint32_t time, uint32_t button, bool down) {
+	if (!down && s.ui_pressed && button == BTN_LEFT) {
+		s.ui_pressed = false;
+		push((Event){ .tag = Event_UiUp });
+		return;
+	}
+	if (down) {
+		struct hit hit = hit_at(s.cursor->x, s.cursor->y);
+		bool panel = hit.owner && hit.owner->panel;
+		s.clicked = panel ? (struct panel *)hit.owner : NULL;
 		refocus();
-		if (s.clicked) {}
-		else if (s.overview && o) push((Event){ .tag = Event_UiClicked, .payload.UiClicked = {
-			o->id, floor(s.cursor->x - o->box.x), floor(s.cursor->y - o->box.y) } });
-		else if (owner) push((Event){ .tag = Event_WindowClicked,
-			.payload.WindowClicked = { ((struct window *)owner)->id } });
-		else if (o) push((Event){ .tag = Event_OutputClicked, .payload.OutputClicked = { o->id } });
+		if (hit.output && (hit.ui || (s.overview && !panel))) {
+			if (button != BTN_LEFT || s.ui_pressed) return;
+			s.ui_pressed = true;
+			s.ui_output = hit.output->id;
+			push((Event){ .tag = Event_UiDown, .payload.UiDown = { hit.output->id,
+				floor(s.cursor->x - hit.output->box.x), floor(s.cursor->y - hit.output->box.y), false } });
+			return;
+		}
+		if (hit.owner && !panel) push((Event){ .tag = Event_WindowClicked,
+			.payload.WindowClicked = { ((struct window *)hit.owner)->id } });
+		else if (hit.output && !panel)
+			push((Event){ .tag = Event_OutputClicked, .payload.OutputClicked = { hit.output->id } });
 		if (s.seat->pointer_state.button_count == 0) {
-			s.drag_x = s.cursor->x - sx;
-			s.drag_y = s.cursor->y - sy;
+			s.drag_x = s.cursor->x - hit.sx;
+			s.drag_y = s.cursor->y - hit.sy;
 		}
 	}
-	wlr_seat_pointer_notify_button(s.seat, e->time_msec, e->button, e->state);
-	if (s.seat->pointer_state.button_count == 0) point(e->time_msec);
+	wlr_seat_pointer_notify_button(s.seat, time, button,
+		down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED);
+	wlr_seat_pointer_notify_frame(s.seat);
+	if (s.seat->pointer_state.button_count == 0) point(time);
+}
+
+static void cursor_button(struct wl_listener *l, void *data) {
+	const struct wlr_pointer_button_event *e = data;
+	s.touched = false;
+	press_button(e->time_msec, e->button, e->state == WL_POINTER_BUTTON_STATE_PRESSED);
+}
+
+// The stick of a controller moves it.
+void pointer_nudge(double dx, double dy) {
+	if (!s.pointers) {
+		// From now on there is one.
+		s.pointers++;
+		set_capabilities();
+	}
+	wlr_cursor_move(s.cursor, NULL, dx, dy);
+	point(now_msec());
+	wlr_seat_pointer_notify_frame(s.seat);
 }
 
 static void cursor_axis(struct wl_listener *l, void *data) {
@@ -664,9 +699,10 @@ static void set_shape(struct wl_listener *l, void *data) {
 		wlr_cursor_set_xcursor(s.cursor, s.xcursors, wlr_cursor_shape_v1_name(e->shape));
 }
 
-static void set_capabilities(void) {
+void set_capabilities(void) {
 	wlr_seat_set_capabilities(s.seat,
-		WL_SEAT_CAPABILITY_KEYBOARD | (s.pointers ? WL_SEAT_CAPABILITY_POINTER : 0));
+		WL_SEAT_CAPABILITY_KEYBOARD | (s.pointers ? WL_SEAT_CAPABILITY_POINTER : 0) |
+		(touch_present() ? WL_SEAT_CAPABILITY_TOUCH : 0));
 }
 
 static void pointer_destroy(struct wl_listener *l, void *data) {
@@ -745,6 +781,7 @@ static void keyboard_key(struct wl_listener *l, void *data) {
 			k->swallowed[e->keycode] = true;
 			bool shortcut = wlr_keyboard_get_modifiers(k->wlr) &
 				(WLR_MODIFIER_CTRL | WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO);
+			s.touched = false;
 			if (!shortcut) push((Event){ .tag = Event_UiKey, .payload.UiKey = {
 				xkb_state_key_get_one_sym(k->wlr->xkb_state, e->keycode + 8),
 				xkb_state_key_get_utf32(k->wlr->xkb_state, e->keycode + 8) } });
@@ -772,9 +809,21 @@ static void keyboard_destroy(struct wl_listener *l, void *data) {
 	free(k);
 }
 
+void keyboard_add(struct wlr_keyboard *wlr) {
+	struct keyboard *k = must_alloc(sizeof *k);
+	k->wlr = wlr;
+	listen_to(&wlr->events.key, &k->key, keyboard_key);
+	listen_to(&wlr->events.modifiers, &k->modifiers, keyboard_modifiers);
+	listen_to(&wlr->base.events.destroy, &k->destroy, keyboard_destroy);
+	// A virtual one gets its keymap later, and apps should not hear of it before.
+	if (wlr->keymap) wlr_seat_set_keyboard(s.seat, wlr);
+	set_capabilities();
+}
+
 static void new_input(struct wl_listener *l, void *data) {
 	struct wlr_input_device *device = data;
 	if (device->type == WLR_INPUT_DEVICE_POINTER) new_pointer(device);
+	if (device->type == WLR_INPUT_DEVICE_TOUCH) touch_add(device);
 	if (device->type != WLR_INPUT_DEVICE_KEYBOARD) return;
 	struct wlr_keyboard *wlr = wlr_keyboard_from_input_device(device);
 	// Layout comes from the XKB_DEFAULT_* variables.
@@ -786,13 +835,7 @@ static void new_input(struct wl_listener *l, void *data) {
 	}
 	xkb_keymap_unref(keymap);
 	wlr_keyboard_set_repeat_info(wlr, 25, 600);
-	struct keyboard *k = must_alloc(sizeof *k);
-	k->wlr = wlr;
-	listen_to(&wlr->events.key, &k->key, keyboard_key);
-	listen_to(&wlr->events.modifiers, &k->modifiers, keyboard_modifiers);
-	listen_to(&device->events.destroy, &k->destroy, keyboard_destroy);
-	wlr_seat_set_keyboard(s.seat, wlr);
-	set_capabilities();
+	keyboard_add(wlr);
 }
 
 // Gives the keyboard to whatever should have it now.
@@ -888,7 +931,7 @@ bool vl_open(const Binding *bindings, size_t count) {
 			!(s.overlay_layer = wlr_scene_tree_create(&s.scene->tree)) ||
 			!(s.popup_layer = wlr_scene_tree_create(&s.scene->tree)) || !panels_open() ||
 			!(s.cursor = wlr_cursor_create()) || !(s.xcursors = wlr_xcursor_manager_create(NULL, 24)) ||
-			!(s.seat = wlr_seat_create(s.display, "seat0")))
+			!(s.seat = wlr_seat_create(s.display, "seat0")) || !touch_open() || !typing_open())
 		return false;
 	listen_to(&shell->events.new_toplevel, &s.new_toplevel, new_toplevel);
 	listen_to(&shell->events.new_popup, &s.new_popup, new_popup);
@@ -974,6 +1017,8 @@ static void run_command(const Command *c) {
 		wl_list_for_each(o, &s.outputs, link) if (!s.overview) ui_items(o, 0, 0);
 		s.clicked = NULL;
 		s.scrolled = 0;
+		s.ui_pressed = false;
+		if (!s.overview) typing_leave_overview();
 		refocus();
 		wlr_scene_node_set_enabled(&s.preview_layer->node, s.overview);
 		return;
@@ -1000,6 +1045,9 @@ static void run_command(const Command *c) {
 		return;
 	case Command_PadGrab:
 		vl_pad_grab(c->payload.PadGrab.id, c->payload.PadGrab.on);
+		return;
+	case Command_PadClick:
+		press_button(now_msec(), BTN_LEFT, c->payload.PadClick.down);
 		return;
 	case Command_CreateOutput:
 		if (!s.session) wlr_multi_for_each_backend(s.backend, create_output, NULL);
@@ -1037,7 +1085,8 @@ bool vl_watch_gamepads(void) {
 	return gamepads_open(s.loop);
 }
 
-void vl_spawn(const char *command) {
+// With a socket, the command gets that connection instead of an ordinary one.
+void spawn(const char *command, int socket) {
 	pid_t pid = fork();
 	if (pid < 0) {
 		wlr_log_errno(WLR_ERROR, "Cannot start %s", command);
@@ -1051,6 +1100,11 @@ void vl_spawn(const char *command) {
 		signal(SIGPIPE, SIG_DFL);
 		setsid();
 		if (fork() == 0) {
+			if (socket >= 0) {
+				char number[16];
+				snprintf(number, sizeof number, "%d", dup(socket)); // The copy survives exec.
+				setenv("WAYLAND_SOCKET", number, true);
+			}
 			execl("/bin/sh", "sh", "-c", command, (char *)NULL);
 			_exit(127);
 		}
@@ -1058,6 +1112,8 @@ void vl_spawn(const char *command) {
 	}
 	waitpid(pid, NULL, 0);
 }
+
+void vl_spawn(const char *command) { spawn(command, -1); }
 
 static void stop_listening(struct wl_listener *l) {
 	if (l->notify) wl_list_remove(&l->link);
@@ -1076,6 +1132,8 @@ void vl_close(void) {
 			&s.session_active };
 		for (size_t i = 0; i < sizeof rest / sizeof *rest; i++) stop_listening(rest[i]);
 		gamepads_close();
+		touch_close();
+		typing_close();
 		if (s.xcursors) wlr_xcursor_manager_destroy(s.xcursors);
 		if (s.cursor) wlr_cursor_destroy(s.cursor);
 		struct output *o; // These outlive the scene, as the backend owns them.

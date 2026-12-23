@@ -92,6 +92,9 @@ pub struct State {
     /// Something that only the shell can do, left for it to pick up.
     pub asked: Option<vamprland.input.Action>,
     pub pads: vamprland.input.Pads,
+    pub swipe: vamprland.input.Swipe,
+    /// The preview that is being dragged, and how far.
+    pub lift: Option<(u64, i32, i32)>,
     /// The controller that C has taken over, or 0.
     pub grabbed: u64,
     /// How long animations take. 0 turns them off.
@@ -109,7 +112,7 @@ pub fn State.new() -> State {
     }
     State {
         monitors: [nothing], current: 0, windows: [], focus: 0, overview: false, covered: false,
-        asked: .None, pads: vamprland.input.Pads.new(),
+        asked: .None, swipe: vamprland.input.Swipe { used: false }, lift: .None, pads: vamprland.input.Pads.new(),
         grabbed: 0, anim_ns: ANIM_NS, running: true,
     }
 }
@@ -423,7 +426,9 @@ pub fn State.previews(s: State, mon: u64) -> Vec<(u64, Rect)> {
             let pw = std.num.max(1i32, (w.w.to_f64() * scale).to_i32())
             let ph = std.num.max(1i32, (w.h.to_f64() * scale).to_i32())
             let x = b.x + cell * i.to_i32() + (cell - pw) / 2
-            out.push((w.id, Rect { x, y: b.y + (b.h - TITLE_H - ph) / 2, w: pw, h: ph }))
+            let y = b.y + (b.h - TITLE_H - ph) / 2
+            let off = if s.lift is .Some(l) && l.0 == w.id { (l.1, l.2) } else { (0i32, 0i32) }
+            out.push((w.id, Rect { x: x + off.0, y: y + off.1, w: pw, h: ph }))
         }
     }
     out
@@ -470,7 +475,11 @@ pub fn State.act(mut s: State, action: vamprland.input.Action) {
             s.overview = !s.overview
             return
         }
-        .OpenSelection | .NavLeft | .NavRight | .NavUp | .NavDown => {
+        .Keyboard => {
+            s.asked = .Some(action)
+            return
+        }
+        .OpenSelection | .NavLeft | .NavRight | .NavUp | .NavDown | .Back => {
             if s.overview { s.asked = .Some(action) }
             return
         }
@@ -535,7 +544,7 @@ pub fn State.act(mut s: State, action: vamprland.input.Action) {
             }
         }
         .Terminal | .CloseWindow | .Quit | .CreateOutput | .Fullscreen | .Overview | .OpenSelection => {}
-        .NavLeft | .NavRight | .NavUp | .NavDown => {}
+        .NavLeft | .NavRight | .NavUp | .NavDown | .Back | .Keyboard => {}
         .WorkspaceUp | .WorkspaceDown | .FocusMonitorLeft | .FocusMonitorRight => {}
     }
 }

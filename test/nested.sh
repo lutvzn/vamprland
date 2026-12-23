@@ -10,7 +10,7 @@ if [ $# = 0 ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     declare -A jobs
-    for name in basics scrolling fullscreen dialog firefox overview panels monitors; do
+    for name in basics scrolling fullscreen dialog firefox overview panels typing monitors; do
         "$0" "$name" >"$logs/$name" 2>&1 &
         jobs[$name]=$!
     done
@@ -361,6 +361,71 @@ panels() {
     sleep 0.5
     got_back || fail "foot did not get the space back"
     echo "panels and launchers work: $before to $after and back"
+    xdotool key alt+Escape
+    clean_exit
+}
+
+drag() { # X Y X Y
+    xdotool mousemove --window "$window" "$1" "$2" mousedown 1
+    sleep 0.1
+    xdotool mousemove --window "$window" $((($1 + $3) / 2)) $((($2 + $4) / 2))
+    sleep 0.1
+    xdotool mousemove --window "$window" "$3" "$4"
+    sleep 0.1
+    xdotool mouseup 1
+    sleep 0.4
+}
+typing() {
+    mkdir -p "$tmp/.config/vamprland"
+    # Stands in for an on-screen keyboard: it types "ok" and leaves.
+    cat >"$tmp/.config/vamprland/config.toml" <<TOML
+keyboard = "sleep 0.3; wtype -d 20 ok; touch $tmp/osk"
+[keys]
+"Alt+K" = "keyboard"
+TOML
+    # The first is blue, and the others are green.
+    start "[ -e $tmp/started ] || color=0000ff; touch $tmp/started; $foot -o colors-dark.background=\${color:-00ff00}"
+    expect_bar "0 512" "under foot"
+    local socket
+    socket=$(find "$XDG_RUNTIME_DIR" -name 'wayland-*' ! -name '*.lock' -printf %f)
+    ! WAYLAND_DISPLAY=$socket wtype no 2>/dev/null || fail "any program can type"
+    xdotool type --delay 20 "cat > $tmp/typed"
+    xdotool key Return alt+k
+    wait_for "the on-screen keyboard to finish" test -e "$tmp/osk"
+    rm "$tmp/osk"
+    xdotool key Return ctrl+d
+    typed() { [ "$(cat "$tmp/typed" 2>/dev/null)" = ok ]; }
+    wait_for "text from our own keyboard" typed
+    # Into the search field as well.
+    xdotool key alt+o alt+k
+    wait_for "the on-screen keyboard to finish" test -e "$tmp/osk"
+    sleep 0.2
+    xdotool key Escape
+    sleep 0.3
+    pixel_is 256,600 0000FF && fail "Escape should only have cleared the search"
+    xdotool key Escape
+    wait_for "foot after the overview" pixel_is 256,600 0000FF
+    echo "only the on-screen keyboard can type"
+
+    xdotool key alt+Return
+    expect_bar "512 512" "under the second foot"
+    xdotool key alt+o
+    wait_for "the overview" pixel_is 760,450 00FF00
+    drag 760 400 100 400
+    wait_for "the second window to be the first" pixel_is 264,450 00FF00
+    # Its grip, from one-half to two-thirds.
+    drag 401 357 465 357
+    xdotool key Escape
+    expect_bar "0 682" "under the wider window"
+    xdotool key alt+o
+    wait_for "the overview" pixel_is 5,300 110A0F
+    # To the workspace below.
+    drag 264 400 264 640
+    xdotool key Escape
+    expect_bar "0 682" "on the other workspace"
+    xdotool key alt+Up
+    wait_for "the first workspace" pixel_is 256,600 0000FF
+    echo "dragging works"
     xdotool key alt+Escape
     clean_exit
 }

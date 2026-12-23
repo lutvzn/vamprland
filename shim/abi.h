@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 typedef uint32_t Action;
-enum { Action_Terminal = 0, Action_CloseWindow = 1, Action_Quit = 2, Action_FocusLeft = 3, Action_FocusRight = 4, Action_FocusUp = 5, Action_FocusDown = 6, Action_MoveLeft = 7, Action_MoveRight = 8, Action_StackIn = 9, Action_StackOut = 10, Action_CycleWidth = 11, Action_Fullscreen = 12, Action_Overview = 13, Action_OpenSelection = 14, Action_NavLeft = 15, Action_NavRight = 16, Action_NavUp = 17, Action_NavDown = 18, Action_WorkspaceUp = 19, Action_WorkspaceDown = 20, Action_MoveToWorkspaceUp = 21, Action_MoveToWorkspaceDown = 22, Action_FocusMonitorLeft = 23, Action_FocusMonitorRight = 24, Action_MoveToMonitorLeft = 25, Action_MoveToMonitorRight = 26, Action_CreateOutput = 27 };
+enum { Action_Terminal = 0, Action_CloseWindow = 1, Action_Quit = 2, Action_FocusLeft = 3, Action_FocusRight = 4, Action_FocusUp = 5, Action_FocusDown = 6, Action_MoveLeft = 7, Action_MoveRight = 8, Action_StackIn = 9, Action_StackOut = 10, Action_CycleWidth = 11, Action_Fullscreen = 12, Action_Overview = 13, Action_OpenSelection = 14, Action_NavLeft = 15, Action_NavRight = 16, Action_NavUp = 17, Action_NavDown = 18, Action_Back = 19, Action_Keyboard = 20, Action_WorkspaceUp = 21, Action_WorkspaceDown = 22, Action_MoveToWorkspaceUp = 23, Action_MoveToWorkspaceDown = 24, Action_FocusMonitorLeft = 25, Action_FocusMonitorRight = 26, Action_MoveToMonitorLeft = 27, Action_MoveToMonitorRight = 28, Action_CreateOutput = 29 };
 _Static_assert(sizeof(Action) == 4, "Action: size");
 _Static_assert(_Alignof(Action) == 4, "Action: align");
 
@@ -22,11 +22,11 @@ _Static_assert(offsetof(Binding, keysym) == 4, "Binding.keysym: offset");
 _Static_assert(offsetof(Binding, action) == 8, "Binding.action: offset");
 
 typedef uint32_t Style;
-enum { Style_Floor = 0, Style_Space = 1, Style_Frame = 2, Style_Band = 3, Style_Title = 4, Style_Close = 5, Style_Search = 6, Style_Panel = 7, Style_Icon = 8, Style_Dot = 9, Style_Grid = 10, Style_App = 11 };
+enum { Style_Floor = 0, Style_Space = 1, Style_Frame = 2, Style_Band = 3, Style_Title = 4, Style_Close = 5, Style_Search = 6, Style_Panel = 7, Style_Icon = 8, Style_Dot = 9, Style_Grid = 10, Style_App = 11, Style_Grip = 12, Style_Button = 13 };
 _Static_assert(sizeof(Style) == 4, "Style: size");
 _Static_assert(_Alignof(Style) == 4, "Style: align");
 
-enum { Event_Quit = 0, Event_OutputAdded = 1, Event_OutputChanged = 2, Event_OutputRemoved = 3, Event_OutputArea = 4, Event_WindowOpened = 5, Event_WindowMapped = 6, Event_WindowUnmapped = 7, Event_WindowParent = 8, Event_WindowSized = 9, Event_WindowFullscreen = 10, Event_WindowClicked = 11, Event_WindowApp = 12, Event_OutputClicked = 13, Event_UiKey = 14, Event_UiClicked = 15, Event_UiScrolled = 16, Event_PadAdded = 17, Event_PadRemoved = 18, Event_PadButton = 19, Event_Pressed = 20, Event_Frame = 21 };
+enum { Event_Quit = 0, Event_OutputAdded = 1, Event_OutputChanged = 2, Event_OutputRemoved = 3, Event_OutputArea = 4, Event_WindowOpened = 5, Event_WindowMapped = 6, Event_WindowUnmapped = 7, Event_WindowParent = 8, Event_WindowSized = 9, Event_WindowFullscreen = 10, Event_WindowClicked = 11, Event_WindowApp = 12, Event_OutputClicked = 13, Event_UiKey = 14, Event_UiDown = 15, Event_UiMoved = 16, Event_UiHeld = 17, Event_UiUp = 18, Event_UiCancelled = 19, Event_UiScrolled = 20, Event_PadAdded = 21, Event_PadRemoved = 22, Event_PadButton = 23, Event_PadPointed = 24, Event_Swiped = 25, Event_Touchscreen = 26, Event_Pressed = 27, Event_Frame = 28 };
 typedef struct Event {
     uint32_t tag;
     union {
@@ -97,7 +97,12 @@ typedef struct Event {
             uint64_t output;
             int32_t x;
             int32_t y;
-        } UiClicked;
+            bool touch;
+        } UiDown;
+        struct {
+            int32_t x;
+            int32_t y;
+        } UiMoved;
         struct {
             uint64_t output;
             int32_t steps;
@@ -113,6 +118,18 @@ typedef struct Event {
             uint32_t code;
             bool down;
         } PadButton;
+        struct {
+            uint64_t id;
+        } PadPointed;
+        struct {
+            uint32_t fingers;
+            int32_t dx;
+            int32_t dy;
+            bool done;
+        } Swiped;
+        struct {
+            bool on;
+        } Touchscreen;
         struct {
             Action action;
         } Pressed;
@@ -161,9 +178,12 @@ _Static_assert(offsetof(Event, payload.WindowApp.app) == 16, "Event.payload.Wind
 _Static_assert(offsetof(Event, payload.OutputClicked.id) == 8, "Event.payload.OutputClicked.id: offset");
 _Static_assert(offsetof(Event, payload.UiKey.sym) == 8, "Event.payload.UiKey.sym: offset");
 _Static_assert(offsetof(Event, payload.UiKey.ch) == 12, "Event.payload.UiKey.ch: offset");
-_Static_assert(offsetof(Event, payload.UiClicked.output) == 8, "Event.payload.UiClicked.output: offset");
-_Static_assert(offsetof(Event, payload.UiClicked.x) == 16, "Event.payload.UiClicked.x: offset");
-_Static_assert(offsetof(Event, payload.UiClicked.y) == 20, "Event.payload.UiClicked.y: offset");
+_Static_assert(offsetof(Event, payload.UiDown.output) == 8, "Event.payload.UiDown.output: offset");
+_Static_assert(offsetof(Event, payload.UiDown.x) == 16, "Event.payload.UiDown.x: offset");
+_Static_assert(offsetof(Event, payload.UiDown.y) == 20, "Event.payload.UiDown.y: offset");
+_Static_assert(offsetof(Event, payload.UiDown.touch) == 24, "Event.payload.UiDown.touch: offset");
+_Static_assert(offsetof(Event, payload.UiMoved.x) == 8, "Event.payload.UiMoved.x: offset");
+_Static_assert(offsetof(Event, payload.UiMoved.y) == 12, "Event.payload.UiMoved.y: offset");
 _Static_assert(offsetof(Event, payload.UiScrolled.output) == 8, "Event.payload.UiScrolled.output: offset");
 _Static_assert(offsetof(Event, payload.UiScrolled.steps) == 16, "Event.payload.UiScrolled.steps: offset");
 _Static_assert(offsetof(Event, payload.PadAdded.id) == 8, "Event.payload.PadAdded.id: offset");
@@ -171,11 +191,17 @@ _Static_assert(offsetof(Event, payload.PadRemoved.id) == 8, "Event.payload.PadRe
 _Static_assert(offsetof(Event, payload.PadButton.id) == 8, "Event.payload.PadButton.id: offset");
 _Static_assert(offsetof(Event, payload.PadButton.code) == 16, "Event.payload.PadButton.code: offset");
 _Static_assert(offsetof(Event, payload.PadButton.down) == 20, "Event.payload.PadButton.down: offset");
+_Static_assert(offsetof(Event, payload.PadPointed.id) == 8, "Event.payload.PadPointed.id: offset");
+_Static_assert(offsetof(Event, payload.Swiped.fingers) == 8, "Event.payload.Swiped.fingers: offset");
+_Static_assert(offsetof(Event, payload.Swiped.dx) == 12, "Event.payload.Swiped.dx: offset");
+_Static_assert(offsetof(Event, payload.Swiped.dy) == 16, "Event.payload.Swiped.dy: offset");
+_Static_assert(offsetof(Event, payload.Swiped.done) == 20, "Event.payload.Swiped.done: offset");
+_Static_assert(offsetof(Event, payload.Touchscreen.on) == 8, "Event.payload.Touchscreen.on: offset");
 _Static_assert(offsetof(Event, payload.Pressed.action) == 8, "Event.payload.Pressed.action: offset");
 _Static_assert(offsetof(Event, payload.Frame.output) == 8, "Event.payload.Frame.output: offset");
 _Static_assert(offsetof(Event, payload.Frame.time_ns) == 16, "Event.payload.Frame.time_ns: offset");
 
-enum { Command_Configure = 0, Command_Place = 1, Command_Raise = 2, Command_Focus = 3, Command_Close = 4, Command_Overview = 5, Command_Preview = 6, Command_Item = 7, Command_Items = 8, Command_PadGrab = 9, Command_CreateOutput = 10, Command_Bar = 11, Command_Schedule = 12, Command_Render = 13 };
+enum { Command_Configure = 0, Command_Place = 1, Command_Raise = 2, Command_Focus = 3, Command_Close = 4, Command_Overview = 5, Command_Preview = 6, Command_Item = 7, Command_Items = 8, Command_PadGrab = 9, Command_PadClick = 10, Command_CreateOutput = 11, Command_Bar = 12, Command_Schedule = 13, Command_Render = 14 };
 typedef struct Command {
     uint32_t tag;
     union {
@@ -236,6 +262,9 @@ typedef struct Command {
             bool on;
         } PadGrab;
         struct {
+            bool down;
+        } PadClick;
+        struct {
             uint64_t output;
             int32_t x;
             int32_t y;
@@ -290,6 +319,7 @@ _Static_assert(offsetof(Command, payload.Items.below) == 16, "Command.payload.It
 _Static_assert(offsetof(Command, payload.Items.above) == 20, "Command.payload.Items.above: offset");
 _Static_assert(offsetof(Command, payload.PadGrab.id) == 8, "Command.payload.PadGrab.id: offset");
 _Static_assert(offsetof(Command, payload.PadGrab.on) == 16, "Command.payload.PadGrab.on: offset");
+_Static_assert(offsetof(Command, payload.PadClick.down) == 8, "Command.payload.PadClick.down: offset");
 _Static_assert(offsetof(Command, payload.Bar.output) == 8, "Command.payload.Bar.output: offset");
 _Static_assert(offsetof(Command, payload.Bar.x) == 16, "Command.payload.Bar.x: offset");
 _Static_assert(offsetof(Command, payload.Bar.y) == 20, "Command.payload.Bar.y: offset");

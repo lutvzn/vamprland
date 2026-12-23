@@ -1,0 +1,46 @@
+/// Swipes with several fingers, on a touchpad or a touchscreen.
+namespace vamprland.input
+
+/// How far fingers move before it counts.
+const FAR: i32 = 100
+
+pub struct Swipe {
+    /// This swipe has done something already.
+    pub used: bool,
+}
+
+/// `dx` and `dy` count from the start of the swipe. What is on screen follows the fingers.
+pub fn Swipe.track(mut p: Swipe, fingers: u32, dx: i32, dy: i32, done: bool, overview: bool) -> Option<Action> {
+    let wide = std.num.max(dx, 0 - dx)
+    let high = std.num.max(dy, 0 - dy)
+    let action: Option<Action> = if p.used || std.num.max(wide, high) < FAR {
+        .None
+    } else if fingers >= 4 {
+        if high > wide && (dy < 0) != overview { .Some(.Overview) } else { .None }
+    } else if fingers < 3 {
+        .None
+    } else if wide > high {
+        if dx < 0 { .Some(.FocusRight) } else { .Some(.FocusLeft) }
+    } else {
+        if dy < 0 { .Some(.WorkspaceDown) } else { .Some(.WorkspaceUp) }
+    }
+    p.used = !done && (p.used || action.is_some())
+    action
+}
+
+test "swipes act once, in the direction of the fingers" {
+    let p = Swipe { used: false }
+    assert p.track(3, -40, 5, false, false).is_none()
+    assert p.track(3, -120, 5, false, false) == .Some(.FocusRight)
+    assert p.track(3, -300, 5, false, false).is_none() && p.track(3, -300, 5, true, false).is_none()
+    assert p.track(3, 10, 150, false, false) == .Some(.WorkspaceUp)
+    let _ = p.track(3, 0, 0, true, false)
+    assert p.track(2, 200, 0, false, false).is_none()
+}
+
+test "four fingers open the overview upwards and close it downwards" {
+    let p = Swipe { used: false }
+    assert p.track(4, 0, 200, true, false).is_none()
+    assert p.track(4, 0, -200, true, false) == .Some(.Overview) && !p.used
+    assert p.track(4, 0, -200, true, true).is_none() && p.track(4, 0, 200, true, true) == .Some(.Overview)
+}

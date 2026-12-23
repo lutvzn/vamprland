@@ -27,6 +27,10 @@ pub enum Action {
     NavRight,
     NavUp,
     NavDown,
+    /// One step back in the overview: out of the app list, and then out of the overview.
+    Back,
+    /// Shows or hides the on-screen keyboard.
+    Keyboard,
     WorkspaceUp,
     WorkspaceDown,
     /// Takes the whole column along.
@@ -99,6 +103,8 @@ pub fn action(name: str) -> Option<Action> {
         "nav-right" => .NavRight,
         "nav-up" => .NavUp,
         "nav-down" => .NavDown,
+        "back" => .Back,
+        "keyboard" => .Keyboard,
         "workspace-up" => .WorkspaceUp,
         "workspace-down" => .WorkspaceDown,
         "move-to-workspace-up" => .MoveToWorkspaceUp,

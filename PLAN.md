@@ -4,7 +4,7 @@ A scrolling Wayland compositor written in [Blood](https://github.com/anomalyco/b
 keyboard, mouse, touch and gamepad. It behaves like niri and has a GNOME-like overview with a dash
 and app search.
 
-Status: steps 0 to 3 are done. [PROTOTYPES.md](PROTOTYPES.md) has the results of step 1.5;
+Status: steps 0 to 5 are done. [PROTOTYPES.md](PROTOTYPES.md) has what was measured;
 Steam Input, real controllers and external monitors were skipped and are still untested. See
 [README.md](README.md) to build, run and test it.
 
@@ -128,7 +128,7 @@ real session separately. Keep niri as the daily session until step 8 passes.
 | 2. Scrolling (done) | Columns, stacks, workspaces, focus, dialogs, fullscreen | Opening a window preserves other column widths; focus stays visible and layout tests pass |
 | 3. Outputs (done) | Multiple monitors, scaling, animations, TOML configuration | Hotplug a mixed-scale monitor mid-animation without losing windows or focus; rebind a shortcut |
 | 4. Overview (done) | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
-| 5. Input | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |
+| 5. Input (done) | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |
 | 6. Session | Panels, secure locking, login session | Log in, reserve panel space, pass the lock checks below and log out cleanly |
 | 7. Compatibility | X11 apps and screen sharing | Run an X11 app, copy between it and a Wayland app, start and stop a portal-based screen share |
 | 8. Daily use | Performance, stability, hardware testing | Meet the agreed performance targets and complete a normal workday including suspend/resume without a compositor crash |

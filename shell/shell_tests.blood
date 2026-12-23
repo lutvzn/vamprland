@@ -122,7 +122,7 @@ priv fn click(mut sh: Shell, mut s: vamprland.core.State, target: Target) needs 
     }
     let r = things[i].rect
     assert sh.hit(s, 0, r.x + r.w / 2, r.y + r.h / 2) == target
-    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + r.w / 2, y: r.y + r.h / 2 }])
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: r.x + r.w / 2, y: r.y + r.h / 2, touch: false }, .UiUp])
 }
 
 test "clicks open windows, workspaces and apps, and targets are big enough" {
@@ -130,7 +130,7 @@ test "clicks open windows, workspaces and apps, and targets are big enough" {
     for t in sh.things(s, 0) { assert t.target is .Nothing | .Window { .. } | .Space { .. } | .Dash { .. } || t.rect.w >= 44 && t.rect.h >= 44 }
     let shown = s.previews(0)
     let r = shown[0].1
-    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + 5, y: r.y + 60 }])
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: r.x + 5, y: r.y + 60, touch: false }, .UiUp])
     assert s.focus == 11 && !s.overview
     let _ = run(mut sh, mut s, [.Pressed { action: .Overview }])
     // Dashboard button, then the first app.
@@ -145,7 +145,7 @@ test "the close button closes only its own window" {
     let things = sh.things(s, 0)
     let .Some(i) = things.find_index { t => t.target == .Close { id: 11 } } else { return }
     let r = things[i].rect
-    assert run(mut sh, mut s, [.UiClicked { output: 1, x: r.x + 22, y: r.y + 22 }]).contains(.Close { id: 11 })
+    assert run(mut sh, mut s, [.UiDown { output: 1, x: r.x + 22, y: r.y + 22, touch: false }, .UiUp]).contains(.Close { id: 11 })
     assert s.overview
 }
 
@@ -154,7 +154,7 @@ test "the next workspace shows below, and a click goes there" {
     let b = s.monitors[0].space_box(1)
     let stage = s.monitors[0].stage()
     assert b.y < stage.y + stage.h
-    let _ = run(mut sh, mut s, [.UiClicked { output: 1, x: b.x + 9, y: b.y + 9 }])
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: b.x + 9, y: b.y + 9, touch: false }, .UiUp])
     assert s.monitors[0].active == 1 && s.overview
 }
 
@@ -167,14 +167,118 @@ test "items come right before the frame is rendered" {
     for c in run(mut sh, mut s, [.Frame { output: 1, time_ns: 9 }]) { if c is .Item { .. } { assert false } }
 }
 
+priv fn middle(s: vamprland.core.State, i: u64) -> (i32, i32) {
+    let p = s.previews(0)
+    (p[i].1.x + p[i].1.w / 2, p[i].1.y + p[i].1.h / 2)
+}
+
+priv fn drag(from: (i32, i32), to: (i32, i32), touch: bool, hold: bool) -> Vec<vamprland.core.Event> {
+    let out: Vec<vamprland.core.Event> = [.UiDown { output: 1, x: from.0, y: from.1, touch }]
+    if hold { out.push(.UiHeld) }
+    out.push(.UiMoved { x: (from.0 + to.0) / 2, y: (from.1 + to.1) / 2 })
+    out.push(.UiMoved { x: to.0, y: to.1 })
+    out.push(.UiUp)
+    out
+}
+
+priv fn order(s: vamprland.core.State, space: u64) -> Vec<u64> { [c.windows[0] for c in s.monitors[0].spaces[space].columns] }
+
+test "windows can be dragged between others and to a workspace" {
+    let (sh, s) = opened()
+    let a = middle(s, 0)
+    let b = middle(s, 1)
+    // A finger has to hold first; a mouse does not.
+    let _ = run(mut sh, mut s, drag(a, (b.0 + 90, b.1), true, false))
+    assert order(s, 0) == [11, 12] && s.lift.is_none()
+    let _ = run(mut sh, mut s, drag(a, (b.0 + 90, b.1), true, true))
+    assert order(s, 0) == [12, 11] && s.focus == 11
+    let _ = run(mut sh, mut s, drag(b, (a.0 - 90, b.1), false, false))
+    assert order(s, 0) == [11, 12] && s.overview
+    let below = s.monitors[0].space_box(1)
+    let _ = run(mut sh, mut s, drag(a, (a.0, below.y + 5), false, false))
+    assert order(s, 0) == [12] && order(s, 1) == [11] && s.lift.is_none()
+}
+
+test "a workspace that goes during a click does no harm" {
+    let (sh, s) = opened()
+    let _ = run(mut sh, mut s, [.WindowMapped { id: 13, parent: 0 }, .Pressed { action: .MoveToWorkspaceDown }, .Pressed { action: .WorkspaceUp }])
+    // The third workspace is under the edge of the second, so press on it by hand.
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: 5, y: 5, touch: false }])
+    if sh.press is .Some(p) {
+        p.target = .Space { at: 2 }
+        sh.press = .Some(p)
+    }
+    let _ = run(mut sh, mut s, [.WindowUnmapped { id: 13 }, .UiUp])
+    assert s.monitors[0].active < s.monitors[0].spaces.len()
+}
+
+test "a finger throws a window away upwards, if far enough" {
+    let (sh, s) = opened()
+    let a = middle(s, 0)
+    let near = run(mut sh, mut s, drag(a, (a.0, a.1 - 60), true, false))
+    let far = run(mut sh, mut s, drag(a, (a.0, a.1 - 160), true, false))
+    assert !near.contains(.Close { id: 11 }) && far.contains(.Close { id: 11 }) && s.overview
+}
+
+test "the grip changes the width" {
+    let (sh, s) = opened()
+    let things = sh.things(s, 0)
+    let .Some(i) = things.find_index { t => t.target == .Grip { id: 11 } } else {
+        assert false
+        return
+    }
+    let r = things[i].rect
+    let from = (r.x + r.w / 2, r.y + r.h / 2)
+    let _ = run(mut sh, mut s, drag(from, (from.0 + 60, from.1), true, false))
+    assert s.monitors[0].spaces[0].columns[0].width == 2 && s.monitors[0].spaces[0].columns[1].width == 1
+}
+
+test "a finger opens the overview with the button, and shows the keyboard" {
+    let (sh, s) = opened()
+    let _ = keys(mut sh, mut s, [ESCAPE])
+    assert !s.overview && sh.opener(s.monitors[0]).is_none()
+    let _ = run(mut sh, mut s, [.Touchscreen { on: true }])
+    let .Some(b) = sh.opener(s.monitors[0]) else {
+        assert false
+        return
+    }
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: b.rect.x + 9, y: b.rect.y + 9, touch: true }, .UiUp])
+    assert s.overview && !sh.keyboard
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: 600, y: 40, touch: false }, .UiUp])
+    assert !sh.keyboard
+    let _ = run(mut sh, mut s, [.UiDown { output: 1, x: 600, y: 40, touch: true }, .UiUp])
+    assert sh.keyboard
+}
+
+test "a controller searches, points and goes back" {
+    let (sh, s) = opened()
+    s.pads.opener = [0x13c]
+    let press: Vec<vamprland.core.Event> = [.PadButton { id: 1, code: 0x220, down: true }, .PadButton { id: 1, code: 0x220, down: false }]
+    let _ = run(mut sh, mut s, press)
+    assert sh.pick == .Search && s.pads.owner == 1
+    let _ = run(mut sh, mut s, [.PadButton { id: 1, code: 0x130, down: true }, .PadButton { id: 1, code: 0x130, down: false }])
+    assert sh.keyboard
+    let out = run(mut sh, mut s, [
+        .PadPointed { id: 1 }, .PadButton { id: 1, code: 0x130, down: true }, .PadButton { id: 1, code: 0x130, down: false },
+    ])
+    assert out.contains(.PadClick { down: true }) && out.contains(.PadClick { down: false })
+    let _ = run(mut sh, mut s, [.PadButton { id: 1, code: 0x131, down: true }, .PadButton { id: 1, code: 0x131, down: false }])
+    assert !s.overview && s.pads.owner == 0
+}
+
 test "random input does not upset the overview" (seed: u64, mut random: std.Tape) {
     let (sh, s) = opened()
     let next: u64 = 20
     for _ in 0..80u64 {
-        let event: vamprland.core.Event = match random.pick(12) {
+        let event: vamprland.core.Event = match random.pick(18) {
             0 | 1 | 2 | 3 => .UiKey { sym: [LEFT, UP, RIGHT, DOWN, ENTER, ESCAPE, BACKSPACE][random.pick(7)], ch: 0 },
             4 => .UiKey { sym: 0, ch: 0x61 + random.pick(26).to_u32() },
-            5 | 6 => .UiClicked { output: 1 + random.pick(2), x: random.pick(1200).to_i32(), y: random.pick(808).to_i32() },
+            5 | 6 => .UiDown {
+                output: 1 + random.pick(2), x: random.pick(1200).to_i32(), y: random.pick(808).to_i32(), touch: random.bool(),
+            },
+            12 | 13 => .UiMoved { x: random.pick(1200).to_i32(), y: random.pick(808).to_i32() },
+            14 | 15 => .UiUp,
+            16 => .UiHeld,
             7 => .UiScrolled { output: 1, steps: if random.bool() { 1 } else { -1 } },
             8 => .WindowMapped { id: next, parent: 0 },
             9 => .WindowUnmapped { id: if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id } },

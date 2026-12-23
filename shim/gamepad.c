@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #define WLR_USE_UNSTABLE
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,9 @@ static const struct axis axes[] = {
 	{ ABS_Z, false, 0, BTN_TL2 },
 	{ ABS_RZ, false, 0, BTN_TR2 },
 };
+// A button that is not on any controller: BTN_EAST was held for a while.
+enum { HELD_EAST = 0x300, HOLD_MS = 600 };
+
 enum { AXES = sizeof axes / sizeof *axes };
 
 struct pad {
@@ -41,6 +45,9 @@ struct pad {
 	bool low[AXES], high[AXES];
 	bool keys[KEY_CNT];
 	bool want_grab, grabbed;
+	struct input_absinfo stick_range[2];
+	double stick[2]; // The right one, from -1 to 1.
+	struct wl_event_source *hold;
 	bool lost; // Events were dropped, so ignore the rest of the batch.
 };
 
@@ -52,6 +59,8 @@ static struct {
 	struct wl_list pads;
 	uint64_t last_id;
 	bool paused;
+	struct wl_event_source *mover;
+	bool moving;
 } g;
 
 static void report(struct pad *p, uint16_t code, bool down) {
@@ -79,9 +88,43 @@ static void set_key(struct pad *p, uint16_t code, bool down) {
 	if (code >= KEY_CNT || p->keys[code] == down) return;
 	p->keys[code] = down;
 	report(p, code, down);
+	if (code == BTN_EAST) wl_event_source_timer_update(p->hold, down ? HOLD_MS : 0);
+}
+
+static int on_hold(void *data) {
+	report(data, HELD_EAST, true);
+	report(data, HELD_EAST, false);
+	return 0;
+}
+
+// The right stick is a pointer in the overview, mostly for the on-screen keyboard.
+static int on_move(void *data) {
+	g.moving = false;
+	struct pad *p;
+	wl_list_for_each(p, &g.pads, link) {
+		double x = p->stick[0], y = p->stick[1], far = fmin(hypot(x, y), 1);
+		if (!p->want_grab || !p->grabbed || far < 0.2) continue;
+		// Slow near the middle, to hit small keys.
+		double speed = 18 * far * far;
+		pointer_nudge(x / far * speed, y / far * speed);
+		push((Event){ .tag = Event_PadPointed, .payload.PadPointed = { p->id } });
+		g.moving = true;
+	}
+	if (g.moving) wl_event_source_timer_update(g.mover, 16);
+	return 0;
 }
 
 static void set_axis(struct pad *p, uint16_t code, int32_t value) {
+	if (code == ABS_RX || code == ABS_RY) {
+		const struct input_absinfo *r = &p->stick_range[code == ABS_RY];
+		if (r->maximum <= r->minimum) return;
+		p->stick[code == ABS_RY] = ((double)value - r->minimum) / ((double)r->maximum - r->minimum) * 2 - 1;
+		if (!g.moving && p->want_grab) {
+			g.moving = true;
+			wl_event_source_timer_update(g.mover, 1);
+		}
+		return;
+	}
 	for (size_t i = 0; i < AXES; i++) {
 		const struct axis *a = &axes[i];
 		const struct input_absinfo *r = &p->range[i];
@@ -98,6 +141,7 @@ static void remove_pad(struct pad *p) {
 	wlr_log(WLR_INFO, "Controller gone: %s", p->path);
 	push((Event){ .tag = Event_PadRemoved, .payload.PadRemoved = { p->id } });
 	wl_event_source_remove(p->source);
+	wl_event_source_remove(p->hold);
 	close(p->fd);
 	wl_list_remove(&p->link);
 	free(p->path);
@@ -195,6 +239,9 @@ static void add_pad(struct udev_device *device) {
 	p->fd = fd;
 	if (!(p->path = strdup(path))) abort();
 	for (size_t i = 0; i < AXES; i++) ioctl(fd, EVIOCGABS(axes[i].code), &p->range[i]);
+	ioctl(fd, EVIOCGABS(ABS_RX), &p->stick_range[0]);
+	ioctl(fd, EVIOCGABS(ABS_RY), &p->stick_range[1]);
+	if (!(p->hold = wl_event_loop_add_timer(g.loop, on_hold, p))) abort();
 	p->source = wl_event_loop_add_fd(g.loop, fd, WL_EVENT_READABLE, on_input, p);
 	if (!p->source) abort();
 	if (g.paused) wl_event_source_fd_update(p->source, 0);
@@ -217,7 +264,7 @@ static int on_udev(int fd, uint32_t mask, void *data) {
 bool gamepads_open(struct wl_event_loop *loop) {
 	g.loop = loop;
 	wl_list_init(&g.pads);
-	if (!(g.udev = udev_new())) return false;
+	if (!(g.udev = udev_new()) || !(g.mover = wl_event_loop_add_timer(loop, on_move, NULL))) return false;
 	// Listen first, so that a controller plugged in meanwhile is not missed.
 	if (!(g.monitor = udev_monitor_new_from_netlink(g.udev, "udev")) ||
 			udev_monitor_filter_add_match_subsystem_devtype(g.monitor, "input", NULL) < 0 ||
@@ -244,6 +291,7 @@ void gamepads_close(void) {
 	struct pad *p, *next;
 	wl_list_for_each_safe(p, next, &g.pads, link) remove_pad(p);
 	if (g.source) wl_event_source_remove(g.source);
+	if (g.mover) wl_event_source_remove(g.mover);
 	udev_monitor_unref(g.monitor);
 	udev_unref(g.udev);
 	memset(&g, 0, sizeof g);

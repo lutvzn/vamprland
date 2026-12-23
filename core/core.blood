@@ -26,11 +26,23 @@ pub enum Event {
     OutputClicked { id: u64 },
     /// Input that belongs to the overview while it is open. `ch` is the character that a key stands for, or 0.
     UiKey { sym: u32, ch: u32 },
-    UiClicked { output: u64, x: i32, y: i32 },
+    UiDown { output: u64, x: i32, y: i32, touch: bool },
+    /// Relative to the output of `UiDown`.
+    UiMoved { x: i32, y: i32 },
+    /// A finger stayed in place for a while.
+    UiHeld,
+    UiUp,
+    UiCancelled,
     UiScrolled { output: u64, steps: i32 },
     PadAdded { id: u64 },
     PadRemoved { id: u64 },
     PadButton { id: u64, code: u32, down: bool },
+    /// Its right stick moves the pointer. Only while it is grabbed.
+    PadPointed { id: u64 },
+    /// Three or more fingers moved this far since the start.
+    Swiped { fingers: u32, dx: i32, dy: i32, done: bool },
+    /// Whether there is a touchscreen.
+    Touchscreen { on: bool },
     Pressed { action: vamprland.input.Action },
     /// The output is ready for a new frame, and wants a `Render` in return.
     Frame { output: u64, time_ns: u64 },
@@ -52,6 +64,8 @@ pub enum Style {
     Dot,
     Grid,
     App,
+    Grip,
+    Button,
 }
 
 /// What C should do. Commands for objects that are gone are ignored.
@@ -81,6 +95,8 @@ pub enum Command {
     Items { output: u64, below: u32, above: u32 },
     /// Hides the controller from everyone else, as soon as nothing on it is held.
     PadGrab { id: u64, on: bool },
+    /// Presses or releases the left mouse button.
+    PadClick { down: bool },
     /// Adds a monitor when nested, for testing.
     CreateOutput,
     Bar { output: u64, x: i32, y: i32, w: i32, h: i32 },
@@ -188,6 +204,23 @@ priv fn switch_overview(s: State, mut out: Vec<Command>) {
     for w in s.windows { out.push(.Preview { id: w.id, output: 0, x: 0, y: 0, w: 0, h: 0, live: false }) }
 }
 
+/// What a button on a controller asks for, if it does not click.
+pub fn pad_action(mut s: State, id: u64, code: u32, down: bool, mut out: Vec<Command>) -> Option<vamprland.input.Action> {
+    let action = s.pads.button(id, code, down, s.overview)
+    if !down && s.pads.clicking && action.is_none() && !s.pads.holds(s.pads.owner, 0x130) {
+        s.pads.clicking = false
+        out.push(.PadClick { down: false })
+        return .None
+    }
+    if action == .Some(.OpenSelection) && s.pads.pointing {
+        s.pads.clicking = true
+        out.push(.PadClick { down: true })
+        return .None
+    }
+    if action.is_some() { s.pads.pointing = false }
+    action
+}
+
 pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
     if event is .Frame { output, time_ns } {
         if s.monitors.find_index({ m => m.id == output }) is .Some(mon) {
@@ -243,11 +276,23 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
         .OutputClicked { id } => { s.current = s.monitors.find_index({ m => m.id == id }) ?? s.current }
         .WindowApp { id, app } => { for w in mut s.windows { if w.id == id { w.app = app } } }
         // Up to the shell.
-        .UiKey { .. } | .UiClicked { .. } | .UiScrolled { .. } => return
+        .UiKey { .. } | .UiDown { .. } | .UiMoved { .. } | .UiHeld | .UiUp | .UiCancelled | .UiScrolled { .. } => return
+        .Touchscreen { .. } => return
         .PadAdded { .. } => return
         .PadRemoved { id } => s.pads.unplug(id)
         .PadButton { id, code, down } => {
-            if s.pads.button(id, code, down, overview) is .Some(action) { s.act(action) } else { return }
+            if pad_action(mut s, id, code, down, mut out) is .Some(action) { step(mut s, .Pressed { action }, mut out) }
+            return
+        }
+        .PadPointed { id } => {
+            if id == s.pads.owner { s.pads.pointing = true }
+            return
+        }
+        .Swiped { fingers, dx, dy, done } => {
+            if s.swipe.track(fingers, dx, dy, done, overview) is .Some(action) {
+                step(mut s, .Pressed { action }, mut out)
+            }
+            return
         }
         .Pressed { action } => match action {
             // Starting programs is up to main.
@@ -267,7 +312,12 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
     }
     // Fullscreen is about to cover the monitor, so there is nothing to choose from.
     if event is .Pressed(.Fullscreen) | .WindowFullscreen { on: true, .. } { s.overview = false }
-    if !s.overview && overview { s.pads.owner = 0 }
+    if !s.overview && overview {
+        s.pads.owner = 0
+        s.pads.pointing = false
+        s.pads.back = false
+        s.lift = .None
+    }
     arrange(mut s, before, mut out)
     if s.overview != overview { switch_overview(s, mut out) }
 }

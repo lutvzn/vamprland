@@ -186,7 +186,7 @@ static void draw_icon(cairo_t *c, cairo_surface_t *icon, const char *name, doubl
 
 static void draw(cairo_t *c, Style style, bool selected, double w, double h, const char *text,
 		cairo_surface_t *icon, double icon_size, double scale) {
-	if (selected && style != Style_Search) {
+	if (selected && style != Style_Search && style != Style_Button) {
 		box(c, 1, 1, w - 2, h - 2, 12);
 		cairo_set_source_rgba(c, ACCENT[0], ACCENT[1], ACCENT[2], 0.35);
 		cairo_fill_preserve(c);
@@ -221,6 +221,25 @@ static void draw(cairo_t *c, Style style, bool selected, double w, double h, con
 		cairo_stroke(c);
 		cairo_set_source_rgba(c, 1, 1, 1, selected ? 1 : 0.6);
 		write_text(c, text, 24, 0, w - 48, h, 17, false);
+		return;
+	case Style_Grip:
+		box(c, w / 2 - 3, h / 4, 6, h / 2, 3);
+		cairo_set_source_rgb(c, 0.9, 0.85, 0.87);
+		cairo_fill_preserve(c);
+		cairo_set_source_rgb(c, FLOOR[0], FLOOR[1], FLOOR[2]);
+		cairo_set_line_width(c, 1);
+		cairo_stroke(c);
+		return;
+	case Style_Button:
+		cairo_arc(c, w / 2, h / 2, w / 2 - 1, 0, 2 * G_PI);
+		cairo_set_source_rgba(c, SPACE[0], SPACE[1], SPACE[2], 0.8);
+		cairo_fill_preserve(c);
+		cairo_set_source_rgba(c, ACCENT[0], ACCENT[1], ACCENT[2], 0.8);
+		cairo_set_line_width(c, 2);
+		cairo_stroke(c);
+		for (int i = 0; i < 2; i++) box(c, w * (0.27 + 0.25 * i), h * 0.34, w * 0.21, h * 0.32, 3);
+		cairo_set_source_rgba(c, 0.9, 0.85, 0.87, 0.9);
+		cairo_fill(c);
 		return;
 	case Style_Panel:
 		box(c, 0, 0, w, h, 20);
