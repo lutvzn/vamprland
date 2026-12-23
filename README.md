@@ -3,7 +3,7 @@
 A scrolling Wayland compositor written in Blood. [PLAN.md](PLAN.md) has the design and roadmap.
 It runs nested in another compositor, or from a text console as its own session. Windows sit in columns on an
 endless strip, which scrolls to the focused one. Columns can stack windows, and workspaces appear as
-you need them.
+you need them. Every monitor has its own workspaces and scale.
 
 ## Develop
 
@@ -38,6 +38,8 @@ test/nested.sh                                   # end to end, in private X serv
 | Alt+K/J | Focus the window above or below in the stack |
 | Alt+Up/Down | Switch workspace |
 | Alt+Shift+Up/Down | Move the column to another workspace |
+| Alt+Ctrl+Left/Right | Focus the monitor on the left or right |
+| Alt+Ctrl+Shift+Left/Right | Move the column to that monitor |
 | Alt+F | Fullscreen |
 | Alt+O | Overview of the open windows; press again or click a window to leave |
 | Alt+Escape | Quit |
@@ -45,8 +47,39 @@ test/nested.sh                                   # end to end, in private X serv
 
 The keyboard layout comes from `XKB_DEFAULT_LAYOUT`. Click a window to focus it.
 
-Controllers are ignored unless `VAMPRLAND_GAMEPAD` is `guide` or `select+start`, the buttons that open
-the overview. [PROTOTYPES.md](PROTOTYPES.md) says which games that can disturb.
+## Configure
+
+vamprland reads `~/.config/vamprland/config.toml` when it starts. Everything in it is optional. A mistake
+is reported on the terminal and only costs the setting that it is in.
+
+```toml
+terminal = "foot"       # what startup and Alt+Return run
+animation-ms = 250      # 0 turns animations off
+gamepad = "guide"       # or "select+start": opens the overview; without it controllers are ignored
+
+# Monitors go from left to right in this order, and others to the right of them.
+[[output]]
+name = "eDP-1"
+scale = 1.25            # 1 unless set
+
+[[output]]
+name = "HDMI-A-1"
+
+# Changes to the shortcuts above.
+[keys]
+"Super+T" = "terminal"
+"Alt+Return" = "none"   # leaves the key to apps
+```
+
+[PROTOTYPES.md](PROTOTYPES.md) says which games `gamepad` can disturb. The names of monitors are in the
+log. Keys use their [XKB names](https://xkbcommon.org/doc/current/xkbcommon-keysyms_8h.html) without
+`XKB_KEY_`, after any of `Shift`, `Ctrl`, `Alt` and `Super`. The actions are:
+
+`terminal`, `close-window`, `quit`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-left`,
+`move-right`, `stack-in`, `stack-out`, `cycle-width`, `fullscreen`, `overview`, `open-selection`,
+`workspace-up`, `workspace-down`, `move-to-workspace-up`, `move-to-workspace-down`,
+`focus-monitor-left`, `focus-monitor-right`, `move-to-monitor-left`, `move-to-monitor-right`, and
+`create-output`, which adds a monitor when nested, for testing.
 
 After changing a type in `core/` or `input/` that C sees, update the header:
 

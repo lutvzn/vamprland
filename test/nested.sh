@@ -10,7 +10,7 @@ if [ $# = 0 ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     declare -A jobs
-    for name in basics scrolling fullscreen dialog firefox overview; do
+    for name in basics scrolling fullscreen dialog firefox overview monitors; do
         "$0" "$name" >"$logs/$name" 2>&1 &
         jobs[$name]=$!
     done
@@ -44,10 +44,10 @@ wait_for() { # DESCRIPTION COMMAND...
 
 export HOME=$tmp SHELL=/bin/sh XDG_RUNTIME_DIR=$tmp/run WLR_BACKENDS=x11 WLR_RENDERER=pixman
 export LC_ALL=C.UTF-8
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY XDG_CONFIG_HOME
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 # Without -noreset it drops new connections whenever its last client, such as xdotool, leaves.
-Xvfb -noreset -displayfd 3 -screen 0 1280x800x24 3>"$tmp/display" 2>/dev/null &
+Xvfb -noreset -displayfd 3 -screen 0 2100x800x24 3>"$tmp/display" 2>/dev/null &
 xvfb=$!
 wait_for "Xvfb" test -s "$tmp/display"
 DISPLAY=:$(cat "$tmp/display")
@@ -291,5 +291,81 @@ overview() {
     xdotool key alt+Escape
     clean_exit
 }
+
+foots() { pgrep -fc "^foot .*--app-id=$app_id"; }
+foots_are() { [ "$(foots)" = "$1" ]; }
+monitors() {
+    mkdir -p "$tmp/.config/vamprland"
+    cat >"$tmp/.config/vamprland/config.toml" <<'TOML'
+colour = "red"
+[[output]]
+name = "X11-1"
+[[output]]
+name = "X11-2"
+scale = 1.5
+[keys]
+"Alt+T" = "terminal"
+"Alt+Return" = "none"
+"Alt+N" = "create-output"
+TOML
+    # wlroots only listens for this message if the X server already knows its name.
+    python3 test/close.py
+    start "$foot"
+    grep -q '"colour" is not a setting' "$tmp/log" || fail "no complaint about a wrong setting"
+    expect_bar "0 512" "under the first window"
+    local one=$window two full scaled
+    full=$(size)
+    xdotool key alt+Return
+    sleep 0.5
+    foots_are 1 || fail "the old shortcut still opens a terminal"
+    xdotool key alt+t
+    expect_bar "512 512" "under the second window"
+    xdotool key alt+t
+    wait_for "a third foot" foots_are 3
+    sleep 0.5
+    echo "shortcuts can be changed"
+
+    # Plug it in while the strip scrolls back to the first window.
+    xdotool key alt+Left alt+Left alt+n
+    second_window() { two=$(xdotool search --onlyvisible '' 2>/dev/null | grep -vx "$one" | sed -n 2p); [ -n "$two" ]; }
+    wait_for "the second monitor" second_window
+    xdotool windowmove "$two" 1040 0
+    expect_bar "0 512" "still under the first window"
+    [ "$(size)" = "$full" ] || fail "the first window is $(size), not $full"
+    window=$two
+    [ -z "$(bar)" ] || fail "a bar on the monitor without focus"
+    [ "$(pixel 500,300)" = 000000 ] || fail "the strip of the first monitor shows on the second"
+
+    # A half of 683 logical pixels is 341, or 512 real ones.
+    xdotool key alt+ctrl+shift+Right
+    wait_for "the bar on the second monitor" bar_starts_at_0
+    sleep 0.5
+    scaled=$(size)
+    [ "${scaled#* }" -lt $((${full#* } * 3 / 4)) ] || fail "scaling gave $scaled instead of $full"
+    # Click a window on the other monitor, and the empty part of this one.
+    xdotool mousemove --window "$one" 700 400 click 1
+    window=$one
+    expect_bar "512 512" "under the window that was clicked"
+    xdotool mousemove --window "$two" 900 400 click 1
+    window=$two
+    wait_for "the bar on the clicked monitor" bar_starts_at_0
+
+    # Unplug it while a window slides on it.
+    xdotool key alt+t
+    wait_for "a fourth foot" foots_are 4
+    sleep 0.5
+    xdotool key alt+shift+Left
+    python3 test/close.py "$two"
+    window=$one
+    expect_bar "0 512" "under the window that moved over"
+    foots_are 4 || fail "unplugging closed a window"
+    [ "$(size)" = "$full" ] || fail "after unplugging the window is $(size), not $full"
+    xdotool key alt+Up
+    wait_for "the first monitor's own windows" bar_is "512 512"
+    echo "monitors come and go: $full, scaled $scaled"
+    xdotool key alt+Escape
+    clean_exit
+}
+bar_starts_at_0() { local b; b=$(bar); [ "${b% *}" = 0 ] && [ "${b#* }" -ge 510 ] && [ "${b#* }" -le 513 ]; }
 
 "$1"

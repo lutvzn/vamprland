@@ -1,23 +1,55 @@
 namespace vamprland
 
-/// Usage: vamprland [COMMAND], where COMMAND is what Alt+Return and startup run (default: foot).
+priv fn load_config() -> vamprland.config.Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let base = match std.sys.Env.var("XDG_CONFIG_HOME") {
+        .Some(dir) => dir,
+        .None => "${std.sys.Env.var("HOME") ?? ""}/.config",
+    }
+    let path = "${base}/vamprland/config.toml"
+    if !(std.sys.Fs.exists(path) ?? true) { return vamprland.config.Config.new() }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("Cannot read ${path}")
+            return vamprland.config.Config.new()
+        }
+    }
+    let config = vamprland.config.parse(text)
+    for p in config.problems { std.sys.Stdio.eprintln("${path}: ${p}") }
+    config
+}
+
+/// The default shortcuts with the changes from the configuration.
+priv fn bindings(keys: Vec<vamprland.config.Key>) -> Vec<vamprland.input.Binding>
+    needs { std.sys.Stdio, std.mem.Arena, vamprland.shim.Shim } {
+    let out = vamprland.input.bindings()
+    for k in keys {
+        let sym = vamprland.shim.Shim.keysym(std.ffi.CStr.from_str(k.name) ?? c"")
+        if sym == 0 {
+            std.sys.Stdio.eprintln("config.toml: there is no key \"${k.name}\"")
+            continue
+        }
+        out.retain { b => b.mods != k.mods || b.keysym != sym }
+        if k.action is .Some(action) { out.push(vamprland.input.Binding { mods: k.mods, keysym: sym, action }) }
+    }
+    out
+}
+
+/// Usage: vamprland [COMMAND], where COMMAND is what startup and the terminal shortcut run.
 pub fn main() -> u8 {
     provide { std.sys.Host, vamprland.shim.Shim, std.mem.Arena } {
+        let config = load_config()
         let args = std.os.args()
-        let terminal = std.ffi.CStr.from_str(if args.len() > 0 { args[0].clone() } else { "foot" }) ?? c"foot"
+        let terminal = std.ffi.CStr.from_str(if args.len() > 0 { args[0].clone() } else { config.terminal.clone() }) ?? c"foot"
         defer vamprland.shim.Shim.close()
-        if !vamprland.shim.Shim.open(vamprland.input.bindings()) { return 1 }
+        for o in config.outputs { vamprland.shim.Shim.configure_output(std.ffi.CStr.from_str(o.name) ?? c"", o.scale) }
+        if !vamprland.shim.Shim.open(bindings(config.keys)) { return 1 }
         vamprland.shim.Shim.spawn(terminal)
 
         let state = vamprland.core.State.new()
-        // shortcut: environment variables stand in for the configuration file of step 3.
-        if std.sys.Env.var("VAMPRLAND_GAMEPAD") is .Some(setting) {
-            if vamprland.input.opener(setting) is .Some(opener) {
-                state.pads.opener = opener.clone()
-                if !vamprland.shim.Shim.watch_gamepads() { std.sys.Stdio.eprintln("Cannot watch for controllers") }
-            } else {
-                std.sys.Stdio.eprintln("VAMPRLAND_GAMEPAD can be guide or select+start, not ${setting}")
-            }
+        state.anim_ns = config.animation_ms * 1000000
+        state.pads.opener = config.gamepad.clone()
+        if !config.gamepad.is_empty() && !vamprland.shim.Shim.watch_gamepads() {
+            std.sys.Stdio.eprintln("Cannot watch for controllers")
         }
         let events: [vamprland.core.Event; 64] = [.Quit; 64]
         let commands: Vec<vamprland.core.Command> = []

@@ -28,7 +28,7 @@ pub struct Pads {
 
 pub fn Pads.new() -> Pads { Pads { opener: [], owner: 0, held: [] } }
 
-/// Reads the VAMPRLAND_GAMEPAD setting.
+/// Reads the `gamepad` setting.
 pub fn opener(setting: str) -> Option<Vec<u32>> {
     if setting == "guide" { return .Some([GUIDE]) }
     if setting == "select+start" { return .Some([SELECT, START]) }

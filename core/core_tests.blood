@@ -25,13 +25,13 @@ priv fn open(mut s: State, id: u64) -> Vec<Command> {
 /// Windows 11, 12, ... each in a half-width column, with the last one focused.
 priv fn with(n: u64) -> State {
     let s = State.new()
-    let _ = run(mut s, [.OutputAdded { id: 1, w: W, h: H }])
+    let _ = run(mut s, [.OutputAdded { id: 1, key: 1, x: 0, w: W, h: H }])
     for i in 0..n { let _ = open(mut s, 11 + i) }
     rest(mut s)
     s
 }
 
-priv fn order(s: State, space: u64) -> Vec<Vec<u64>> { [c.windows.clone() for c in s.spaces[space].columns] }
+priv fn order(s: State, space: u64) -> Vec<Vec<u64>> { [c.windows.clone() for c in s.monitors[0].spaces[space].columns] }
 
 test "a window opens at half width, right of the focused one, and gets the focus" {
     let s = with(2)
@@ -58,11 +58,11 @@ test "the width cycles through every preset" {
 
 test "scrolling moves only as far as needed" {
     let s = with(4)
-    assert s.spaces[0].scroll.now == 1200.0
+    assert s.monitors[0].spaces[0].scroll.now == 1200.0
     let _ = press(mut s, [.FocusLeft])
-    assert s.spaces[0].scroll.to == 1200.0
+    assert s.monitors[0].spaces[0].scroll.to == 1200.0
     let _ = press(mut s, [.FocusLeft])
-    assert s.spaces[0].scroll.to == 600.0
+    assert s.monitors[0].spaces[0].scroll.to == 600.0
     rest(mut s)
     assert s.rect(12) == Rect { x: 0, y: 0, w: 600, h: 800 }
 }
@@ -85,7 +85,7 @@ test "closing a column on the left keeps the view still" {
     let s = with(4)
     let before = s.rect(14)
     let _ = run(mut s, [.WindowUnmapped { id: 11 }])
-    assert s.rect(14) == before && !s.spaces[0].scroll.moving
+    assert s.rect(14) == before && !s.monitors[0].spaces[0].scroll.moving
 }
 
 test "a stack shares the height, within what clients accept" {
@@ -98,6 +98,7 @@ test "a stack shares the height, within what clients accept" {
     assert s.rect(11) == Rect { x: 0, y: 0, w: 600, h: 396 }
     assert s.rect(12) == Rect { x: 0, y: 404, w: 600, h: 396 }
     let _ = press(mut s, [.FocusDown, .StackOut])
+    rest(mut s)
     assert order(s, 0) == [[11], [12]] && s.focus == 12 && s.rect(12).h == 800
 }
 
@@ -111,15 +112,15 @@ test "columns move with their windows" {
 
 test "workspaces appear and disappear as needed" {
     let s = with(1)
-    assert s.spaces.len() == 2
+    assert s.monitors[0].spaces.len() == 2
     let _ = press(mut s, [.WorkspaceDown])
-    assert s.focus == 0 && s.spaces.len() == 2
+    assert s.focus == 0 && s.monitors[0].spaces.len() == 2
     let _ = open(mut s, 21)
-    assert s.spaces.len() == 3 && s.focus == 21
+    assert s.monitors[0].spaces.len() == 3 && s.focus == 21
     let _ = press(mut s, [.WorkspaceUp, .MoveToWorkspaceDown])
-    assert s.focus == 11 && s.spaces.len() == 2 && order(s, 0) == [[21], [11]]
+    assert s.focus == 11 && s.monitors[0].spaces.len() == 2 && order(s, 0) == [[21], [11]]
     rest(mut s)
-    assert s.view.now == 0.0
+    assert s.monitors[0].view.now == 0.0
 }
 
 test "workspaces remember their focus and scroll position" {
@@ -178,16 +179,17 @@ test "fullscreen covers the monitor and gives the strip back unchanged" {
     assert s.focus == 41
     let _ = run(mut s, [.WindowUnmapped { id: 41 }, .WindowUnmapped { id: 40 }])
     let out = press(mut s, [.Fullscreen])
+    rest(mut s)
     assert out.contains(.Configure { id: 13, w: 600, h: 800, fullscreen: false })
-    assert [s.rect(w.id) for w in s.windows] == before && !s.spaces[0].scroll.moving
+    assert [s.rect(w.id) for w in s.windows] == before && !s.monitors[0].spaces[0].scroll.moving
 }
 
 test "a client can ask for fullscreen, and closing it uncovers the strip" {
     let s = with(2)
     let _ = run(mut s, [.WindowFullscreen { id: 11, on: true }])
-    assert s.focus == 11 && s.spaces[0].fullscreen == 11
+    assert s.focus == 11 && s.monitors[0].spaces[0].fullscreen == 11
     let _ = run(mut s, [.WindowUnmapped { id: 11 }])
-    assert s.focus == 12 && s.spaces[0].fullscreen == 0
+    assert s.focus == 12 && s.monitors[0].spaces[0].fullscreen == 0
 }
 
 test "a click focuses a window, also the parent of an open dialog" {
@@ -208,7 +210,7 @@ test "the overview takes the keyboard, shows the workspace and gives everything 
     let _ = run(mut s, [.WindowSized { id: 13, w: 600, h: 800, min_w: 0, min_h: 0 }])
     let out = press(mut s, [.Overview])
     assert out.contains(.Overview { on: true }) && out.contains(.Focus { id: 0 }) && s.focus == 13
-    let shown = s.previews()
+    let shown = s.previews(0)
     assert shown.len() == 2 && shown[0].0 == 12 && shown[0].1.x + shown[0].1.w <= shown[1].1.x
     for p in shown { assert p.1.w > 0 && p.1.x + p.1.w <= W && p.1.y + p.1.h <= H }
     for c in press(mut s, [.FocusLeft]) { if c is .Focus { .. } { assert false } }
@@ -232,7 +234,7 @@ test "a controller is only taken over while the overview is open" {
 test "a still desktop only renders when asked, and does not schedule frames" {
     let s = with(1)
     let out = run(mut s, [.Frame { output: 1, time_ns: 6 + ANIM_NS }])
-    assert out == [.Place { id: 11, x: 0, y: 0 }, .Bar { x: 0, y: 800, w: 600, h: 8 }, .Render { output: 1 }]
+    assert out == [.Place { id: 11, output: 1, x: 0, y: 0 }, .Bar { output: 1, x: 0, y: 800, w: 600, h: 8 }, .Render { output: 1 }]
 }
 
 test "windows survive while there is no output" {
@@ -249,30 +251,140 @@ test "windows survive while there is no output" {
         .Overview, .OpenSelection, .Fullscreen, .CycleWidth, .MoveLeft, .MoveRight, .StackIn, .StackOut,
         .MoveToWorkspaceDown, .WorkspaceUp, .CloseWindow,
     ])
-    let out = run(mut s, [.OutputAdded { id: 2, w: 1920, h: 1080 }])
+    let out = run(mut s, [.OutputAdded { id: 2, key: 1, x: 0, w: 1920, h: 1080 }])
     check(s)
     assert s.windows.len() == 4 && out.contains(.Schedule { output: 2 })
 }
 
+/// A second monitor at 1.5 times the scale, so 800x600, on the right of the first.
+priv fn plug(mut s: State) -> Vec<Command> { run(mut s, [.OutputAdded { id: 2, key: 2, x: W, w: 800, h: 600 }]) }
+
+test "tiles slide to where a change puts them" {
+    let s = with(2)
+    let _ = press(mut s, [.MoveLeft])
+    assert s.rect(12).x == 600 && s.rect(11).x == 0
+    let _ = run(mut s, [.Frame { output: 1, time_ns: 5 }, .Frame { output: 1, time_ns: 5 + ANIM_NS / 2 }])
+    let mid = s.rect(12).x
+    assert mid > 0 && mid < 300
+    // Changing course does not make it jump.
+    let _ = press(mut s, [.MoveRight])
+    assert s.rect(12).x == mid
+    rest(mut s)
+    rest(mut s)
+    assert s.rect(12).x == 600 && s.rect(11).x == 0 && !s.windows[0].dx.moving
+}
+
+test "without animations the next frame shows the result" {
+    let s = with(2)
+    s.anim_ns = 0
+    let _ = press(mut s, [.MoveLeft])
+    let out = run(mut s, [.Frame { output: 1, time_ns: 5 }])
+    assert s.rect(12).x == 0 && !out.contains(.Schedule { output: 1 })
+}
+
+test "each monitor has its own workspaces, sizes and frames" {
+    let s = with(1)
+    let _ = plug(mut s)
+    assert s.focus == 11
+    let _ = press(mut s, [.FocusMonitorRight])
+    assert s.focus == 0
+    assert open(mut s, 21).contains(.Configure { id: 21, w: 400, h: 592, fullscreen: false })
+    assert s.focus == 21 && s.monitors[1].spaces.len() == 2 && order(s, 0) == [[11]]
+    let out = run(mut s, [.Frame { output: 2, time_ns: 5 }])
+    assert out.contains(.Place { id: 21, output: 2, x: 0, y: 0 }) && out.contains(.Render { output: 2 })
+    for c in out { if c is .Place { id, .. } { assert id == 21 } }
+    let _ = press(mut s, [.MoveToMonitorLeft])
+    assert s.current == 0 && s.focus == 21 && order(s, 0) == [[11], [21]]
+    let _ = press(mut s, [.FocusMonitorRight, .FocusMonitorRight])
+    assert s.current == 1
+    let _ = run(mut s, [.OutputClicked { id: 1 }])
+    assert s.current == 0 && s.focus == 21
+}
+
+test "a monitor plugged in on the left takes the first place" {
+    let s = with(1)
+    let _ = run(mut s, [.OutputAdded { id: 2, key: 2, x: 0, w: 800, h: 600 }, .OutputChanged { id: 1, x: 800, w: W, h: H }])
+    assert s.monitors[0].id == 2 && s.monitors[1].id == 1 && s.current == 1 && s.focus == 11
+}
+
+test "unplugging moves workspaces intact, and plugging in brings them back" {
+    let s = with(1)
+    let _ = plug(mut s)
+    let _ = press(mut s, [.FocusMonitorRight])
+    let _ = open(mut s, 21)
+    let _ = open(mut s, 22)
+    let _ = press(mut s, [.WorkspaceDown])
+    let _ = open(mut s, 23)
+    let _ = press(mut s, [.WorkspaceUp, .FocusLeft])
+    let _ = run(mut s, [.OutputRemoved { id: 2 }])
+    check(s)
+    assert s.monitors.len() == 1 && s.focus == 21
+    assert order(s, 0) == [[11]] && order(s, 1) == [[21], [22]] && order(s, 2) == [[23]]
+    // It has another ID now, but the same connector.
+    let _ = run(mut s, [.OutputAdded { id: 3, key: 2, x: W, w: 800, h: 600 }])
+    check(s)
+    assert s.current == 1 && s.focus == 21 && s.monitors[0].spaces.len() == 2 && s.monitors[1].spaces.len() == 3
+}
+
+test "after a visit to another VT everything is where it was" {
+    let s = with(2)
+    let _ = plug(mut s)
+    let _ = press(mut s, [.FocusMonitorRight])
+    let _ = open(mut s, 21)
+    let _ = press(mut s, [.WorkspaceDown])
+    let _ = open(mut s, 22)
+    let _ = press(mut s, [.FocusMonitorLeft, .FocusLeft])
+    let _ = run(mut s, [
+        .OutputRemoved { id: 1 }, .OutputRemoved { id: 2 },
+        .OutputAdded { id: 4, key: 1, x: 0, w: W, h: H }, .OutputAdded { id: 5, key: 2, x: W, w: 800, h: 600 },
+    ])
+    check(s)
+    assert s.focus == 11 && s.current == 0 && order(s, 0) == [[11], [12]]
+    assert s.monitors[1].active == 1 && s.monitors[1].spaces[1].columns[0].windows == [22]
+}
+
+test "a mixed-scale monitor comes and goes in the middle of an animation" {
+    let s = with(4)
+    let _ = press(mut s, [.FocusLeft, .FocusLeft, .FocusLeft])
+    let _ = run(mut s, [.Frame { output: 1, time_ns: 5 }, .Frame { output: 1, time_ns: 5 + ANIM_NS / 3 }])
+    let mid = s.rect(11)
+    assert mid.x < 0
+    let _ = plug(mut s)
+    assert s.focus == 11 && s.rect(11) == mid && s.monitors[0].spaces[0].scroll.moving
+    let _ = press(mut s, [.MoveToMonitorRight])
+    let _ = run(mut s, [.Frame { output: 2, time_ns: 5 }, .Frame { output: 2, time_ns: 5 + ANIM_NS / 3 }])
+    let _ = run(mut s, [.OutputRemoved { id: 2 }])
+    check(s)
+    assert s.focus == 11 && s.windows.len() == 4
+    rest(mut s)
+    assert s.rect(11) == Rect { x: 0, y: 0, w: 600, h: 800 }
+}
+
 /// What has to hold after every event, whatever came before.
 priv fn check(s: State) needs { std.test.Asserts } {
-    let n = s.spaces.len()
-    assert s.active < n && s.spaces[n - 1].columns.is_empty() && s.view.to == s.active.to_f64()
+    assert s.current < s.monitors.len()
+    assert s.monitors[0].id != 0 || s.monitors.len() == 1
     let tiled: Vec<u64> = []
-    for i in 0..n {
-        let ws = s.spaces[i].clone()
-        assert i == n - 1 || i == s.active || !ws.columns.is_empty()
-        assert ws.fullscreen == 0 || s.window(ws.fullscreen).is_some()
-        for c in ws.columns {
-            assert c.row < c.windows.len()
-            for id in c.windows { tiled.push(id) }
+    for mon in 0..s.monitors.len() {
+        let m = s.monitors[mon].clone()
+        assert mon == 0 || s.monitors[mon - 1].x <= m.x
+        let n = m.spaces.len()
+        assert m.active < n && m.spaces[n - 1].columns.is_empty() && m.view.to == m.active.to_f64()
+        for i in 0..n {
+            let ws = m.spaces[i].clone()
+            assert i == n - 1 || i == m.active || !ws.columns.is_empty()
+            assert ws.fullscreen == 0 || s.window(ws.fullscreen).is_some()
+            for c in ws.columns {
+                assert c.row < c.windows.len()
+                for id in c.windows { tiled.push(id) }
+            }
+            if ws.columns.is_empty() { continue }
+            assert ws.col < ws.columns.len()
+            let x = s.column_x(mon, i, ws.col).to_f64()
+            let w = s.column_width(mon, ws.columns[ws.col]).to_f64()
+            let full = m.w.to_f64()
+            assert ws.scroll.to <= x && (x + w <= ws.scroll.to + full || w > full)
         }
-        if ws.columns.is_empty() { continue }
-        assert ws.col < ws.columns.len()
-        let x = s.column_x(i, ws.col).to_f64()
-        let w = s.column_width(ws.columns[ws.col]).to_f64()
-        let full = s.outputs[0].w.to_f64()
-        assert ws.scroll.to <= x && (x + w <= ws.scroll.to + full || w > full)
     }
     // Every tiled window is in exactly one column, and every dialog leads to one.
     for w in s.windows {
@@ -283,46 +395,64 @@ priv fn check(s: State) needs { std.test.Asserts } {
         if w.sent is .Some(size) { assert size.w >= 0 && size.h >= 0 }
         let r = s.rect(w.id)
         assert w.parent != 0 || (r.w > 0 && r.h > 0)
+        assert w.dx.to == 0.0 && w.dy.to == 0.0
     }
     for id in tiled { assert s.window(id).is_some() }
-    assert s.focus == s.focused(s.active)
     assert s.grabbed == 0 || s.overview
-    assert (s.focus == 0) == s.spaces[s.active].columns.is_empty()
+    if s.monitors[0].id == 0 { return }
+    assert s.focus == s.wanted()
+    let m = s.monitors[s.current].clone()
+    assert (s.focus == 0) == m.spaces[m.active].columns.is_empty()
 }
 
 test "random sessions keep the layout valid" (seed: u64, mut random: std.Tape) {
     let actions: Vec<vamprland.input.Action> = [
         .FocusLeft, .FocusRight, .FocusUp, .FocusDown, .MoveLeft, .MoveRight, .StackIn, .StackOut, .CycleWidth,
         .Fullscreen, .Overview, .OpenSelection, .WorkspaceUp, .WorkspaceDown, .MoveToWorkspaceUp, .MoveToWorkspaceDown,
+        .FocusMonitorLeft, .FocusMonitorRight, .MoveToMonitorLeft, .MoveToMonitorRight,
     ]
     let s = with(0)
     s.pads.opener = [0x13c]
     let next: u64 = 100
     let time: u64 = 0
-    for _ in 0..80u64 {
+    for _ in 0..100u64 {
         let any: u64 = if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id }
         let other: u64 = if s.windows.is_empty() { 0 } else { s.windows[random.pick(s.windows.len())].id }
-        let event: Event = match random.pick(14) {
+        let output = s.monitors[random.pick(s.monitors.len())].id
+        let w = 300 + random.pick(2000).to_i32()
+        let h = 200 + random.pick(1000).to_i32()
+        let x = random.pick(4000).to_i32()
+        // Three connectors, each with at most one monitor.
+        let key = 1 + random.pick(3)
+        let free = s.monitors[0].id == 0 || !s.monitors.any({ m => m.key == key })
+        let event: Event = match random.pick(18) {
             0 | 1 | 2 => .WindowMapped { id: next, parent: 0 },
             3 => .WindowMapped { id: next, parent: any },
             4 => .WindowUnmapped { id: any },
             5 => .WindowParent { id: any, parent: if random.bool() { other } else { 0 } },
             6 => .WindowFullscreen { id: any, on: random.bool() },
             7 => .WindowSized { id: any, w: 300, h: 200, min_w: random.pick(1500).to_i32(), min_h: random.pick(500).to_i32() },
-            8 => .OutputResized { id: 1, w: 300 + random.pick(2000).to_i32(), h: 200 + random.pick(1000).to_i32() },
-            10 => .WindowClicked { id: any },
-            11 => .PadButton { id: 1 + random.pick(2), code: [0x13cu32, 0x222, 0x130][random.pick(3)], down: random.bool() },
-            9 => .Frame { output: 1, time_ns: time },
+            8 => .OutputChanged { id: output, x, w, h },
+            9 | 10 => .Frame { output, time_ns: time },
+            11 => .WindowClicked { id: any },
+            12 => .PadButton { id: 1 + random.pick(2), code: [0x13cu32, 0x222, 0x130][random.pick(3)], down: random.bool() },
+            13 | 14 => if free { .OutputAdded { id: next, key, x, w, h } } else { .OutputRemoved { id: output } },
+            15 => .OutputClicked { id: output },
             _ => .Pressed { action: actions[random.pick(actions.len())] },
         }
         next += 1
         time += random.pick(200000000)
         let widths = [s.rect(w.id).w for w in s.windows]
-        let count = s.windows.len()
+        let ids = [w.id for w in s.windows]
+        let focus = s.wanted()
         let _ = run(mut s, [event])
         check(s)
         if event is .WindowMapped { .. } {
-            for i in 0..count { assert s.rect(s.windows[i].id).w == widths[i] }
+            for i in 0..ids.len() { assert s.rect(ids[i]).w == widths[i] }
+        }
+        // Monitors that come and go take no windows with them, and leave the focus alone.
+        if event is .OutputAdded { .. } | .OutputRemoved { .. } | .OutputChanged { .. } {
+            assert [w.id for w in s.windows] == ids && (focus == 0 || s.wanted() == focus)
         }
     }
 }
@@ -330,16 +460,16 @@ test "random sessions keep the layout valid" (seed: u64, mut random: std.Tape) {
 test "an animation retargets from where it is and lands exactly" {
     let a = Anim.at(0.0)
     a.retarget(100.0)
-    a.advance(1000)
+    a.advance(1000, ANIM_NS)
     assert a.now == 0.0 && a.moving
-    a.advance(1000 + ANIM_NS / 2)
+    a.advance(1000 + ANIM_NS / 2, ANIM_NS)
     let mid = a.now
     assert mid > 50.0 && mid < 100.0
     a.retarget(0.0)
     assert a.now == mid
-    a.advance(2 * ANIM_NS)
+    a.advance(2 * ANIM_NS, ANIM_NS)
     assert a.now == mid
-    a.advance(3 * ANIM_NS)
+    a.advance(3 * ANIM_NS, ANIM_NS)
     assert a == Anim.at(0.0)
 }
 
@@ -348,8 +478,8 @@ test "the position depends on time, not on the number of frames" {
     let many = Anim.at(0.0)
     one.retarget(100.0)
     many.retarget(100.0)
-    one.advance(0)
-    for i in 0..=10u64 { many.advance(i * 10000000) }
-    one.advance(100000000)
+    one.advance(0, ANIM_NS)
+    for i in 0..=10u64 { many.advance(i * 10000000, ANIM_NS) }
+    one.advance(100000000, ANIM_NS)
     assert one == many
 }

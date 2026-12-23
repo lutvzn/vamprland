@@ -27,6 +27,12 @@ pub enum Action {
     /// Takes the whole column along.
     MoveToWorkspaceUp,
     MoveToWorkspaceDown,
+    FocusMonitorLeft,
+    FocusMonitorRight,
+    MoveToMonitorLeft,
+    MoveToMonitorRight,
+    /// Adds a monitor when nested, for testing.
+    CreateOutput,
 }
 
 /// `mods` uses the wl_keyboard bits; `keysym` is the XKB symbol of the key without modifiers.
@@ -36,6 +42,8 @@ pub struct Binding { pub mods: u32, pub keysym: u32, pub action: Action }
 /// Alt, because the compositor we run nested in keeps Super for itself.
 const ALT: u32 = 8
 const ALT_SHIFT: u32 = 9
+const ALT_CTRL: u32 = 12
+const ALT_CTRL_SHIFT: u32 = 13
 
 pub fn bindings() -> Vec<Binding> {
     [
@@ -57,5 +65,40 @@ pub fn bindings() -> Vec<Binding> {
         Binding { mods: ALT, keysym: 0xff54, action: .WorkspaceDown }, // Down
         Binding { mods: ALT_SHIFT, keysym: 0xff52, action: .MoveToWorkspaceUp },
         Binding { mods: ALT_SHIFT, keysym: 0xff54, action: .MoveToWorkspaceDown },
+        Binding { mods: ALT_CTRL, keysym: 0xff51, action: .FocusMonitorLeft },
+        Binding { mods: ALT_CTRL, keysym: 0xff53, action: .FocusMonitorRight },
+        Binding { mods: ALT_CTRL_SHIFT, keysym: 0xff51, action: .MoveToMonitorLeft },
+        Binding { mods: ALT_CTRL_SHIFT, keysym: 0xff53, action: .MoveToMonitorRight },
     ]
+}
+
+/// Finds an action by its name in the configuration file.
+pub fn action(name: str) -> Option<Action> {
+    .Some(match name {
+        "terminal" => .Terminal,
+        "close-window" => .CloseWindow,
+        "quit" => .Quit,
+        "focus-left" => .FocusLeft,
+        "focus-right" => .FocusRight,
+        "focus-up" => .FocusUp,
+        "focus-down" => .FocusDown,
+        "move-left" => .MoveLeft,
+        "move-right" => .MoveRight,
+        "stack-in" => .StackIn,
+        "stack-out" => .StackOut,
+        "cycle-width" => .CycleWidth,
+        "fullscreen" => .Fullscreen,
+        "overview" => .Overview,
+        "open-selection" => .OpenSelection,
+        "workspace-up" => .WorkspaceUp,
+        "workspace-down" => .WorkspaceDown,
+        "move-to-workspace-up" => .MoveToWorkspaceUp,
+        "move-to-workspace-down" => .MoveToWorkspaceDown,
+        "focus-monitor-left" => .FocusMonitorLeft,
+        "focus-monitor-right" => .FocusMonitorRight,
+        "move-to-monitor-left" => .MoveToMonitorLeft,
+        "move-to-monitor-right" => .MoveToMonitorRight,
+        "create-output" => .CreateOutput,
+        _ => return .None,
+    })
 }

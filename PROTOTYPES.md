@@ -5,7 +5,7 @@ Measured in December 2026 with wlroots 0.20.2. [PLAN.md](PLAN.md) has the questi
 | Question | Decision | Still open |
 |---|---|---|
 | Previews | Live, scaled copies of every surface | Slow with many busy windows; fix in step 4 |
-| Controllers | Take over only when asked to (`VAMPRLAND_GAMEPAD`) | Steam Input, real controllers, real games |
+| Controllers | Take over only when asked to (`gamepad` in the configuration) | Steam Input, real controllers, real games |
 | Standalone session | Works in a virtual machine and on an Intel + NVIDIA laptop | External monitors |
 
 ## Previews
@@ -44,7 +44,7 @@ vertical sync, so measure again on a display.
 
 ## Controllers
 
-`VAMPRLAND_GAMEPAD=guide` opens the overview with Guide, and `select+start` with that chord. While
+`gamepad = "guide"` opens the overview with Guide, and `"select+start"` with that chord. While
 the overview is open, its controller is taken over with `EVIOCGRAB`. That starts and ends only while
 nothing is held, so a game sees every release that belongs to a press it saw.
 
@@ -90,7 +90,7 @@ Told to stop while in the background, it closed its windows, removed its socket 
 In a second run, returning from the other terminal brought the windows and input back, and
 Alt+Escape quit.
 
-Not tested: a monitor on each GPU. Do that in step 3, which adds multiple monitors.
+Not tested: a monitor on each GPU. Step 3 added multiple monitors, but was only tested nested.
 
 Nested testing and the virtual machine had both hidden that the console matters. kmscon, which some
 systems run instead of a plain console, draws to the screen itself, and its logins run on a pseudo-terminal instead of the console.

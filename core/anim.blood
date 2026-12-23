@@ -1,5 +1,6 @@
 namespace vamprland.core
 
+/// How long an animation takes by default.
 pub const ANIM_NS: u64 = 250000000
 
 /// One animated number. Its position depends only on frame timestamps, not on how many frames ran.
@@ -13,16 +14,16 @@ pub fn Anim.retarget(mut a: Anim, to: f64) {
     if a.to != to { a = Anim { from: a.now, to, now: a.now, start: .None, moving: true } }
 }
 
-pub fn Anim.advance(mut a: Anim, time_ns: u64) {
+pub fn Anim.advance(mut a: Anim, time_ns: u64, length_ns: u64) {
     if !a.moving { return }
     let start = a.start ?? time_ns
     a.start = .Some(start)
-    if time_ns >= start + ANIM_NS {
+    if time_ns >= start + length_ns {
         a = Anim.at(a.to)
         return
     }
     let elapsed = if time_ns > start { time_ns - start } else { 0 }
-    let left = 1.0 - elapsed.to_f64() / ANIM_NS.to_f64()
+    let left = 1.0 - elapsed.to_f64() / length_ns.to_f64()
     a.now = a.to - (a.to - a.from) * left * left * left
 }
 
@@ -31,4 +32,9 @@ pub fn Anim.shift(mut a: Anim, by: f64) {
     a.from += by
     a.to += by
     a.now += by
+}
+
+/// Jumps away from the target, and heads back to it.
+pub fn Anim.nudge(mut a: Anim, by: f64) {
+    a = Anim { from: a.now + by, to: a.to, now: a.now + by, start: .None, moving: true }
 }

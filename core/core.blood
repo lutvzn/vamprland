@@ -5,8 +5,9 @@ namespace vamprland.core
 @repr(C, u32) @derive(abi.C, Copy, Eq, Show)
 pub enum Event {
     Quit,
-    OutputAdded { id: u64, w: i32, h: i32 },
-    OutputResized { id: u64, w: i32, h: i32 },
+    /// `key` stays the same when a monitor returns to a connector; `x` is its place among the others.
+    OutputAdded { id: u64, key: u64, x: i32, w: i32, h: i32 },
+    OutputChanged { id: u64, x: i32, w: i32, h: i32 },
     OutputRemoved { id: u64 },
     /// A new window is waiting for its first `Configure`. A dialog has a parent; for others it is 0.
     WindowOpened { id: u64, parent: u64 },
@@ -18,6 +19,8 @@ pub enum Event {
     /// The client asks to enter or leave fullscreen.
     WindowFullscreen { id: u64, on: bool },
     WindowClicked { id: u64 },
+    /// Only for clicks outside of any window.
+    OutputClicked { id: u64 },
     PadAdded { id: u64 },
     PadRemoved { id: u64 },
     PadButton { id: u64, code: u32, down: bool },
@@ -31,7 +34,8 @@ pub enum Event {
 pub enum Command {
     /// A size of 0 lets the client choose.
     Configure { id: u64, w: i32, h: i32, fullscreen: bool },
-    Place { id: u64, x: i32, y: i32 },
+    /// Positions here and below are relative to the output.
+    Place { id: u64, output: u64, x: i32, y: i32 },
     Raise { id: u64 },
     /// Gives the window the keyboard. ID 0 clears the focus.
     Focus { id: u64 },
@@ -39,17 +43,19 @@ pub enum Command {
     /// Shows previews instead of windows.
     Overview { on: bool },
     /// Shows a scaled live copy of the window in the overview. A width of 0 removes it.
-    Preview { id: u64, x: i32, y: i32, w: i32, h: i32 },
+    Preview { id: u64, output: u64, x: i32, y: i32, w: i32, h: i32 },
     /// Hides the controller from everyone else, as soon as nothing on it is held.
     PadGrab { id: u64, on: bool },
-    Bar { x: i32, y: i32, w: i32, h: i32 },
+    /// Adds a monitor when nested, for testing.
+    CreateOutput,
+    Bar { output: u64, x: i32, y: i32, w: i32, h: i32 },
     /// Asks for a `Frame` even if nothing on the output changes.
     Schedule { output: u64 },
     Render { output: u64 },
 }
 
 /// Tells C what follows from a change. Windows only hear about sizes that are new to them.
-priv fn arrange(mut s: State, mut out: Vec<Command>) {
+priv fn arrange(mut s: State, before: Vec<(u64, u64, Rect)>, mut out: Vec<Command>) {
     let grab = if s.overview { s.pads.owner } else { 0 }
     if grab != s.grabbed {
         if s.grabbed != 0 { out.push(.PadGrab { id: s.grabbed, on: false }) }
@@ -57,12 +63,13 @@ priv fn arrange(mut s: State, mut out: Vec<Command>) {
         s.grabbed = grab
     }
     s.settle()
-    if s.outputs.is_empty() { return }
     s.reveal()
+    s.slide(before)
+    if s.monitors[0].id == 0 { return }
     for i in 0..s.windows.len() {
         let w = s.windows[i]
         let r = s.rect(w.id)
-        let fullscreen = s.spaces.any { ws => ws.fullscreen == w.id }
+        let fullscreen = s.is_fullscreen(w.id)
         let size = if w.parent != 0 && !fullscreen {
             Size { w: 0, h: 0, fullscreen }
         } else {
@@ -73,51 +80,66 @@ priv fn arrange(mut s: State, mut out: Vec<Command>) {
             out.push(.Configure { id: w.id, w: size.w, h: size.h, fullscreen })
         }
     }
-    // Tiles do not overlap. Above them come dialogs, then fullscreen windows with their own dialogs.
+    // Tiles only overlap while they slide. Above them come dialogs, then fullscreen windows with their own dialogs.
     for w in s.windows { if w.parent != 0 { out.push(.Raise { id: w.id }) } }
-    for ws in s.spaces {
-        if ws.fullscreen == 0 { continue }
-        out.push(.Raise { id: ws.fullscreen })
-        for w in s.windows {
-            if w.id != ws.fullscreen && s.is_under(w.id, ws.fullscreen) { out.push(.Raise { id: w.id }) }
+    for m in s.monitors {
+        for ws in m.spaces {
+            if ws.fullscreen == 0 { continue }
+            out.push(.Raise { id: ws.fullscreen })
+            for w in s.windows {
+                if w.id != ws.fullscreen && s.is_under(w.id, ws.fullscreen) { out.push(.Raise { id: w.id }) }
+            }
         }
     }
-    let focus = s.focused(s.active)
+    let focus = s.wanted()
     if focus != s.focus {
         s.focus = focus
         if !s.overview { out.push(.Focus { id: focus }) }
     }
-    out.push(.Schedule { output: s.outputs[0].id })
+    for m in s.monitors { out.push(.Schedule { output: m.id }) }
 }
 
-priv fn place_all(s: State, mut out: Vec<Command>) {
+/// Puts everything on one monitor where it belongs at this moment.
+priv fn place_all(s: State, mon: u64, mut out: Vec<Command>) {
+    let output = s.monitors[mon].id
+    let here = [w.id for w in s.windows if s.spot(s.root(w.id)) is .Some(at) && at.mon == mon]
     if s.overview {
-        let previews = s.previews()
-        for w in s.windows {
+        let previews = s.previews(mon)
+        for id in here {
             let r = Rect { x: 0, y: 0, w: 0, h: 0 }
-            for p in previews { if p.0 == w.id { r = p.1 } }
-            out.push(.Preview { id: w.id, x: r.x, y: r.y, w: r.w, h: r.h })
-            if w.id == s.focus { out.push(.Bar { x: r.x, y: r.y + r.h, w: r.w, h: BAR_H }) }
+            for p in previews { if p.0 == id { r = p.1 } }
+            out.push(.Preview { id, output, x: r.x, y: r.y, w: r.w, h: r.h })
+            if id == s.focus { out.push(.Bar { output, x: r.x, y: r.y + r.h, w: r.w, h: BAR_H }) }
         }
-        if s.focus == 0 { out.push(.Bar { x: 0, y: 0, w: 0, h: BAR_H }) }
+        if s.focus == 0 && mon == s.current { out.push(.Bar { output, x: 0, y: 0, w: 0, h: BAR_H }) }
         return
     }
-    for w in s.windows {
-        let r = s.rect(w.id)
-        out.push(.Place { id: w.id, x: r.x, y: r.y })
+    for id in here {
+        let r = s.rect(id)
+        out.push(.Place { id, output, x: r.x, y: r.y })
     }
-    let covered = s.spaces[s.active].fullscreen == s.focus
+    if mon != s.current { return }
+    let covered = s.focus != 0 && s.is_fullscreen(s.focus)
     let r = s.rect(s.focus)
-    out.push(.Bar { x: r.x, y: r.y + r.h, w: if covered { 0 } else { r.w }, h: BAR_H })
+    out.push(.Bar { output, x: r.x, y: r.y + r.h, w: if covered { 0 } else { r.w }, h: BAR_H })
 }
 
-/// Advances every animation; true while any still moves.
-priv fn advance(mut s: State, time_ns: u64) -> bool {
-    s.view.advance(time_ns)
-    let moving = s.view.moving
-    for ws in mut s.spaces {
-        ws.scroll.advance(time_ns)
-        if ws.scroll.moving { moving = true }
+/// Advances every animation on a monitor; true while any still moves.
+priv fn advance(mut s: State, mon: u64, time_ns: u64) -> bool {
+    let length = s.anim_ns
+    s.monitors[mon].view.advance(time_ns, length)
+    let moving = s.monitors[mon].view.moving
+    for i in 0..s.monitors[mon].spaces.len() {
+        s.monitors[mon].spaces[i].scroll.advance(time_ns, length)
+        if s.monitors[mon].spaces[i].scroll.moving { moving = true }
+    }
+    for i in 0..s.windows.len() {
+        if !s.windows[i].dx.moving && !s.windows[i].dy.moving { continue }
+        if s.spot(s.windows[i].id) is .Some(at) && at.mon == mon {
+            s.windows[i].dx.advance(time_ns, length)
+            s.windows[i].dy.advance(time_ns, length)
+            if s.windows[i].dx.moving || s.windows[i].dy.moving { moving = true }
+        }
     }
     moving
 }
@@ -127,26 +149,44 @@ priv fn switch_overview(s: State, mut out: Vec<Command>) {
     out.push(.Overview { on: s.overview })
     out.push(.Focus { id: if s.overview { 0 } else { s.focus } })
     if s.overview { return }
-    for w in s.windows { out.push(.Preview { id: w.id, x: 0, y: 0, w: 0, h: 0 }) }
+    for w in s.windows { out.push(.Preview { id: w.id, output: 0, x: 0, y: 0, w: 0, h: 0 }) }
 }
 
 pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
+    if event is .Frame { output, time_ns } {
+        if s.monitors.find_index({ m => m.id == output }) is .Some(mon) {
+            let moving = advance(mut s, mon, time_ns)
+            place_all(s, mon, mut out)
+            if moving { out.push(.Schedule { output }) }
+        }
+        out.push(.Render { output })
+        return
+    }
     let overview = s.overview
+    let before = s.tiles()
     match event {
         .Quit => { s.running = false }
-        .OutputAdded { id, w, h } => { s.outputs.push(Output { id, w, h }) }
-        .OutputResized { id, w, h } => {
-            for o in mut s.outputs { if o.id == id { o.w = w; o.h = h } }
+        // Windows do not slide to where a change of monitors puts them.
+        .OutputAdded { id, key, x, w, h } => {
+            s.connect(id, key, x, w, h)
+            before.clear()
+        }
+        .OutputChanged { id, x, w, h } => {
+            s.resize(id, x, w, h)
+            before.clear()
         }
         // Switching to another VT removes every output for a while, so windows have to survive without one.
-        .OutputRemoved { id } => s.outputs.retain { o => o.id != id }
+        .OutputRemoved { id } => {
+            s.disconnect(id)
+            before.clear()
+        }
         .WindowOpened { id, parent } => {
             // It has no column yet, but would get a new one.
-            if s.outputs.is_empty() || (parent != 0 && s.window(parent).is_some()) {
+            let m = s.monitors[s.current].clone()
+            if m.id == 0 || (parent != 0 && s.window(parent).is_some()) {
                 out.push(.Configure { id, w: 0, h: 0, fullscreen: false })
             } else {
-                let o = s.outputs[0]
-                out.push(.Configure { id, w: o.w / 2, h: std.num.max(1, o.h - BAR_H), fullscreen: false })
+                out.push(.Configure { id, w: m.w / 2, h: std.num.max(1, m.h - BAR_H), fullscreen: false })
             }
             return
         }
@@ -161,6 +201,7 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
             s.pick(id)
             s.overview = false
         }
+        .OutputClicked { id } => { s.current = s.monitors.find_index({ m => m.id == id }) ?? s.current }
         .PadAdded { .. } => return
         .PadRemoved { id } => s.pads.unplug(id)
         .PadButton { id, code, down } => {
@@ -174,21 +215,17 @@ pub fn step(mut s: State, event: Event, mut out: Vec<Command>) {
                 if s.focus != 0 { out.push(.Close { id: s.focus }) }
                 return
             }
+            .CreateOutput => {
+                out.push(.CreateOutput)
+                return
+            }
             _ => s.act(action)
         }
-        .Frame { output, time_ns } => {
-            if !s.outputs.is_empty() && s.outputs[0].id == output {
-                let moving = advance(mut s, time_ns)
-                place_all(s, mut out)
-                if moving { out.push(.Schedule { output }) }
-            }
-            out.push(.Render { output })
-            return
-        }
+        .Frame { .. } => {}
     }
     // Fullscreen is about to cover the monitor, so there is nothing to choose from.
     if event is .Pressed(.Fullscreen) | .WindowFullscreen { on: true, .. } { s.overview = false }
     if !s.overview && overview { s.pads.owner = 0 }
-    arrange(mut s, mut out)
+    arrange(mut s, before, mut out)
     if s.overview != overview { switch_overview(s, mut out) }
 }

@@ -2,6 +2,10 @@
 namespace vamprland.shim
 
 pub extern service Shim {
+    /// Finds a key by its XKB name; 0 if there is none.
+    fn keysym(name: std.ffi.CStr) -> u32 = "vl_keysym"
+    /// Before `open`: outputs go from left to right in the order of these calls.
+    fn configure_output(name: std.ffi.CStr, scale: f64) -> () = "vl_configure_output"
     /// Starts the compositor; false on failure. `close` is safe either way.
     fn open(bindings: [vamprland.input.Binding]) -> bool = "vl_open"
     /// Waits for events and copies them into `out`. Returns how many, or a negative number once broken.

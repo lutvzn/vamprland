@@ -3,6 +3,7 @@ Package {
     version: "0.1.0"
     entry: "vamprland.main"
     deps: [
+        Dep { name: "vamprland.config", source: .Path { path: "config" } }
         Dep { name: "vamprland.core", source: .Path { path: "core" } }
         Dep { name: "vamprland.input", source: .Path { path: "input" } }
         Dep { name: "vamprland.shim", source: .Path { path: "shim" }, allow_ffi: true }

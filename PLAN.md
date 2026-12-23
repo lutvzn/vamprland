@@ -4,7 +4,7 @@ A scrolling Wayland compositor written in [Blood](https://github.com/anomalyco/b
 keyboard, mouse, touch and gamepad. It behaves like niri and has a GNOME-like overview with a dash
 and app search.
 
-Status: steps 0, 1, 1.5 and 2 are done. [PROTOTYPES.md](PROTOTYPES.md) has the results of step 1.5;
+Status: steps 0 to 3 are done. [PROTOTYPES.md](PROTOTYPES.md) has the results of step 1.5;
 Steam Input, real controllers and external monitors were skipped and are still untested. See
 [README.md](README.md) to build, run and test it.
 
@@ -41,13 +41,17 @@ Proposed defaults to test in steps 2–3:
 - A dialog takes the focus from its parent until it closes. If the parent closes first, the dialog
   becomes a column. Clicking the parent focuses it.
 - On monitor removal, move its workspaces intact to a remaining monitor. If none remain,
-  retain them until an output returns.
+  retain them until an output returns. When a monitor returns to its connector, so do its workspaces.
+  Either way the focused window keeps the focus.
+- Each monitor shows its own region of the scene, so a column that has scrolled off one monitor does
+  not appear on the next. Windows open on the monitor that has the focus.
 
 ## Architecture
 
 | Part | Language | Job |
 |---|---|---|
 | `core/` | Blood | Columns, workspaces, focus, scrolling, animations; testable without a display |
+| `config/` | Blood | Reads `config.toml` |
 | `input/` | Blood | Turns keys, gestures and gamepad buttons into one shared `Action` list |
 | `shell/` | Blood | Overview, dash, search, app list |
 | `shim/` | C | wlroots, Wayland protocol lifecycles, GPU buffers, frame scheduling and presentation, text drawing (Pango/Cairo), gamepad reading (evdev) |
@@ -84,6 +88,8 @@ while it is open.
 | Change column | Super+Left/Right | 3-finger swipe sideways | 3-finger swipe sideways | LB/RB |
 | Change workspace | Super+Up/Down | 3-finger swipe up/down | 3-finger swipe up/down | LT/RT |
 | Move column | Super+Shift+Left/Right | Drag card in overview | Long-press and drag in overview | Hold X + D-pad |
+| Change monitor | Super+Ctrl+Left/Right | Click | Tap | |
+| Move column to monitor | Super+Ctrl+Shift+Left/Right | | | |
 | Move column to workspace | Super+Shift+Up/Down | Drag card in overview | Drag card in overview | |
 | Focus within stack | Super+K/J | Click | Tap | |
 | Add to stack, take out | Super+Comma/Period | | | |
@@ -120,7 +126,7 @@ real session separately. Keep niri as the daily session until step 8 passes.
 | 1. Basics (done) | `xdg-shell`, popups, keyboard, mouse, clipboard, first headless tests | Switch focus between `foot` and Firefox, use menus and copy text both ways |
 | 1.5. Prototypes (done, except as noted above) | Previews, controller capture, real hardware | Record the results and choose supported approaches using the checks below |
 | 2. Scrolling (done) | Columns, stacks, workspaces, focus, dialogs, fullscreen | Opening a window preserves other column widths; focus stays visible and layout tests pass |
-| 3. Outputs | Multiple monitors, scaling, animations, TOML configuration | Hotplug a mixed-scale monitor mid-animation without losing windows or focus; rebind a shortcut |
+| 3. Outputs (done) | Multiple monitors, scaling, animations, TOML configuration | Hotplug a mixed-scale monitor mid-animation without losing windows or focus; rebind a shortcut |
 | 4. Overview | Previews, dash, search, app grid, basic layer-shell | Find, launch, switch and close apps; display a test layer-shell surface |
 | 5. Input | Touchpad and touchscreen gestures, gamepad navigation, on-screen keyboard | Complete the overview actions with touch alone and separately with a controller; check input returns to apps |
 | 6. Session | Panels, secure locking, login session | Log in, reserve panel space, pass the lock checks below and log out cleanly |

@@ -1,0 +1,52 @@
+namespace vamprland.config
+
+test "every setting is read" {
+    let c = parse("terminal = 'kitty'
+gamepad = 'select+start'
+animation-ms = 0
+[[output]]
+name = 'HDMI-A-1'
+[[output]]
+name = 'eDP-1'
+scale = 1.5
+[keys]
+'Super+Return' = 'terminal'
+'Alt+Shift+Left' = 'none'
+")
+    assert c.problems.is_empty()
+    assert c.terminal == "kitty" && c.gamepad.len() == 2 && c.animation_ms == 0
+    assert c.outputs == [Output { name: "HDMI-A-1", scale: 1.0 }, Output { name: "eDP-1", scale: 1.5 }]
+    assert c.keys == [
+        Key { mods: 64, name: "Return", action: .Some(.Terminal) },
+        Key { mods: 9, name: "Left", action: .None },
+    ]
+}
+
+test "an empty file changes nothing" { assert parse("") == Config.new() }
+
+test "a mistake costs only its own setting" {
+    let c = parse("terminal = 3
+colour = 'red'
+animation-ms = -1
+gamepad = 'x'
+[[output]]
+scale = 2
+[[output]]
+name = 'DP-1'
+scale = 0
+[keys]
+'Hyper+x' = 'quit'
+'Alt+x' = 'fly'
+'Alt+y' = 1
+'Alt+' = 'quit'
+'Alt+z' = 'quit'
+")
+    assert c.problems.len() == 10
+    assert c.terminal == "foot" && c.outputs == [Output { name: "DP-1", scale: 1.0 }]
+    assert c.keys == [Key { mods: 8, name: "z", action: .Some(.Quit) }]
+}
+
+test "a file that is not TOML gives the defaults and says where it went wrong" {
+    let c = parse("terminal = 'x'\n= 1\n")
+    assert c.problems.len() == 1 && c.problems[0].starts_with("line 2") && c.terminal == "foot"
+}

@@ -1,0 +1,117 @@
+/// Reads config.toml. A mistake costs only the setting it is in, so that it never keeps the compositor from starting.
+namespace vamprland.config
+
+/// `name` is the XKB name of the key without modifiers. No action means that the key goes to the client.
+@derive(Eq, Show)
+pub struct Key { pub mods: u32, pub name: str, pub action: Option<vamprland.input.Action> }
+
+@derive(Eq, Show)
+pub struct Output { pub name: str, pub scale: f64 }
+
+@derive(Eq, Show)
+pub struct Config {
+    pub terminal: str,
+    /// The controller buttons that open the overview. Empty leaves controllers alone.
+    pub gamepad: Vec<u32>,
+    pub animation_ms: u64,
+    /// From left to right.
+    pub outputs: Vec<Output>,
+    /// Changes to the default shortcuts.
+    pub keys: Vec<Key>,
+    /// What is wrong with the file.
+    pub problems: Vec<str>,
+}
+
+pub fn Config.new() -> Config {
+    Config { terminal: "foot", gamepad: [], animation_ms: 250, outputs: [], keys: [], problems: [] }
+}
+
+priv fn number(v: toml.Value) -> Option<f64> {
+    match v {
+        .Float(x) => .Some(x),
+        .Int(x) => .Some(x.to_f64()),
+        _ => .None,
+    }
+}
+
+/// Splits a shortcut such as "Alt+Shift+Left".
+pub fn shortcut(text: str) -> Option<(u32, str)> {
+    let parts = text.split("+")
+    let name = parts[parts.len() - 1].trim()
+    if name.is_empty() { return .None }
+    let mods: u32 = 0
+    for i in 0..parts.len() - 1 {
+        // The wl_keyboard bits.
+        let bit: u32 = match parts[i].trim() {
+            "Shift" => 1,
+            "Ctrl" => 4,
+            "Alt" => 8,
+            "Super" => 64,
+            _ => return .None,
+        }
+        if mods & bit == 0 { mods += bit }
+    }
+    .Some((mods, name))
+}
+
+priv fn read_keys(entries: Vec<toml.Entry>, mut c: Config) {
+    for e in entries {
+        let .Some(at) = shortcut(e.key) else {
+            c.problems.push("keys: cannot read \"${e.key}\"; write it like \"Alt+Shift+Left\"")
+            continue
+        }
+        let .Str(name) = e.value else {
+            c.problems.push("keys: \"${e.key}\" needs the name of an action")
+            continue
+        }
+        let action = vamprland.input.action(name)
+        if action.is_none() && name != "none" {
+            c.problems.push("keys: there is no action \"${name}\"")
+            continue
+        }
+        c.keys.push(Key { mods: at.0, name: at.1.clone(), action })
+    }
+}
+
+priv fn read_outputs(items: Vec<toml.Value>, mut c: Config) {
+    for item in items {
+        let .Some(name) = item.get_str("name") else {
+            c.problems.push("output: needs a name, such as \"eDP-1\"")
+            continue
+        }
+        let scale: Option<f64> = match item.get("scale") { .Some(v) => number(v), .None => Option.Some(1.0) }
+        if scale is .Some(x) && x >= 0.5 && x <= 8.0 {
+            c.outputs.push(Output { name, scale: x })
+        } else {
+            c.problems.push("output ${name}: the scale has to be a number from 0.5 to 8")
+            c.outputs.push(Output { name, scale: 1.0 })
+        }
+    }
+}
+
+pub fn parse(text: str) -> Config {
+    let c = Config.new()
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            c.problems.push("line ${line}: ${msg}")
+            return c
+        }
+    }
+    let .Table(entries) = doc else { return c }
+    for e in entries {
+        if e.key == "terminal" && e.value is .Str(x) {
+            c.terminal = x.clone()
+        } else if e.key == "gamepad" && e.value is .Str(x) && vamprland.input.opener(x) is .Some(buttons) {
+            c.gamepad = buttons.clone()
+        } else if e.key == "animation-ms" && e.value is .Int(x) && x >= 0 && x <= 10000 {
+            c.animation_ms = x.to_u64()
+        } else if e.key == "output" && e.value is .Array(items) {
+            read_outputs(items, mut c)
+        } else if e.key == "keys" && e.value is .Table(keys) {
+            read_keys(keys, mut c)
+        } else {
+            c.problems.push("\"${e.key}\" is not a setting, or has a value that does not fit")
+        }
+    }
+    c
+}
