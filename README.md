@@ -44,4 +44,4 @@ script that runs `clang -fsanitize=address,undefined "$@"`.
 
 ## License
 
-[GPL-3.0](LICENSE)
+[GPL-3.0-only](LICENSE)
